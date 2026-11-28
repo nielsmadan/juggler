@@ -6,7 +6,7 @@ one factor at a time, and records sanitized screenshots. Run only inside a dispo
 Never launch, quit, activate, replace or reset the user's host Juggler. Never read/write host Juggler
 preferences, manipulate host LaunchServices registration, or send fixture requests to host port 7483.
 Every app command, preference change, HTTP request and UI action below must target the guest through
-`tart exec` or `iterm.py --vm`. Do not launch the prepared source image itself.
+`tart exec` or `iterm.py --vm`. Do not launch the base image itself.
 
 - [Prerequisites](#prerequisites)
 - [Build](#build)
@@ -24,13 +24,12 @@ conventions follow the [clean-install procedure](../juggler-hooklinesinker-clean
 
 ## Prerequisites
 
-Apple silicon host, Tart, Xcode, `just`, Cargo, Node and Python 3 on the host; the stopped prepared
-guest `juggler-release-v1-9-0-20260917-2221` (iTerm2 with its Python API enabled, Juggler onboarding
-done, Node available in the guest, no Claude login needed).
-Guest screenshots need Screen Recording permission for `screencapture`'s parent process, and the
-osascript key and resize helpers need Accessibility and Automation grants for the exec context; grant
-them once in the clone and record that. Do not touch host Juggler or any host agent configuration.
-The prepared guest runs at 1024 x 768 points, which fits neither eight rows nor the 1200-point wide
+Apple silicon host, Tart, Xcode, `just`, Cargo, Node and Python 3 on the host; the shared
+`base-macos-27` guest from the `macos-vm` kit (iTerm2 with its Python API enabled, plus the Screen
+Recording, Accessibility and Automation grants the screenshot, key and resize helpers need through
+`tart exec`). No Claude login is needed. Node and Juggler's onboarding state are set up in the clone
+below. Do not touch host Juggler or any host agent configuration.
+The base runs at 1024 x 768 points, which fits neither eight rows nor the 1200-point wide
 case; the guest is switched to 1440 x 1000 below.
 
 ## Build
@@ -97,21 +96,23 @@ tart() {
     command timeout 90 tart "$@"
   fi
 }
-timeout 90 env TART_NO_AUTO_PRUNE=1 tart clone juggler-release-v1-9-0-20260917-2221 "$vm"
+timeout 90 env TART_NO_AUTO_PRUNE=1 tart clone base-macos-27 "$vm"
 tart set "$vm" --memory 8192
 tart run --capture-system-keys --dir="shared:$shared:ro" --dir="evidence:$evidence" "$vm"
 ```
 
 Keep `tart run` attached; run the rest in another host shell with the same variables and wrapper.
 Use at most three readiness probes (`tart exec "$vm" /usr/bin/true`); stop on persistent failure.
-Then install and launch:
+Then install Node and Juggler, mark onboarding done with iTerm2 enabled, and launch:
 
 ```bash
-tart exec "$vm" /usr/bin/osascript -e 'tell application "Juggler" to quit' || true
+timeout 900 tart exec "$vm" /bin/zsh -lc 'HOMEBREW_NO_AUTO_UPDATE=1 brew install node'
 tart exec "$vm" /bin/sh -c \
   'ditto "/Volumes/My Shared Files/shared/Juggler.app" /Applications/Juggler.app'
 tart exec "$vm" /usr/bin/xattr -dr com.apple.quarantine /Applications/Juggler.app
 tart exec "$vm" /usr/bin/defaults write com.nielsmadan.Juggler SUEnableAutomaticChecks -bool false
+tart exec "$vm" /usr/bin/defaults write com.nielsmadan.Juggler hasCompletedOnboarding -bool true
+tart exec "$vm" /usr/bin/defaults write com.nielsmadan.Juggler iterm2Enabled -bool true
 tart exec "$vm" /usr/bin/open -a /Applications/Juggler.app
 ```
 
@@ -120,11 +121,8 @@ open Juggler's session window, and install the Claude, Codex, Qwen, Kimi and Dro
 Integration Hub only if `hooks status` reports them missing (fixtures ingest directly, so hooks are
 optional). Record guest macOS, Juggler, iTerm2 and active `hooklinesinker version --json`.
 
-Prepare the desktop. The prepared guest opens an iTerm2 "Software Update" sheet and a "Tips of the
-Day" prompt, plus Safari and Reminders windows; dismiss or hide them (System Events `click button
-"No"` / `"Remind Me Later"`, `set visible of process "Safari" to false`). The first `screencapture`
-in a clone raises a "tart-guest-agent is requesting to bypass the system private window picker"
-dialog owned by `UserNotificationCenter`; click its **Allow** button. Enlarge the display, hide the
+Prepare the desktop. Hide any stray windows. Allow "Juggler wants access to control iTerm"
+if it appears, and record it. Enlarge the display, hide the
 shortcut footer and the control-bar hint so all eight rows fit, and copy the UI script into the guest
 (edits to a read-only share made while the guest runs were not visible to it in the 2026-10-30 run):
 
@@ -393,7 +391,7 @@ timing tests. In an Xcode-capable disposable guest, the full suite must include
 `AutomaticActivationRaceTests`, `HiddenActivationTests`, `SessionNotificationTargetTests`,
 `HiddenSectionAnimationTests`, disposition lifecycle/hydration/store tests, presentation/selection, row-action
 and stats tests. Follow `just test` with `-parallel-testing-enabled NO` (already in its recipe), wrapped in
-`timeout 900` **inside that guest**, never this prepared UI image if it lacks Xcode and never the host.
+`timeout 900` **inside that guest**, never the base clone used for UI checks (it has no Xcode) and never the host.
 Record suite results separately from observed UI passes.
 
 ## Offline backburner fixtures
@@ -457,7 +455,7 @@ limitations. Report unexercised cases separately from passes.
 
 Stop custom and standard fake processes by their exact guest-only spec/agent path, quit guest Juggler, then
 shut down and delete only the disposable clone (`tart stop "$vm"; tart delete "$vm"`, bounded by the wrapper).
-Stop the attached `tart run` process if it remains after guest shutdown. The prepared source guest stays stopped
+Stop the attached `tart run` process if it remains after guest shutdown. The base stays stopped
 and untouched. Keep raw evidence in ignored `build/` until sanitized, then remove the run's temporary artifacts
 when no longer needed. Never clean host preferences, host LaunchServices or the source image as part of teardown.
 
