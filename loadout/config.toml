@@ -3,11 +3,11 @@ instructions = ["main"]
 kits = ["macos", "macos-vm"]
 
 [skills.integrate-coding-agent]
-agents = ["claude"]
+harnesses = ["claude"]
 render = false
 
 [skills.integrate-terminal]
-agents = ["claude"]
+harnesses = ["claude"]
 render = false
 
 [kit.macos]
