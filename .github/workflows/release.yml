@@ -26,7 +26,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: nielsmadan/curtaincall@v2.0.1
+      - uses: nielsmadan/curtaincall@v2.1.0
 
       - name: Validate annotated tag and ancestry
         id: identity
@@ -246,7 +246,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: nielsmadan/curtaincall@v2.0.1
+      - uses: nielsmadan/curtaincall@v2.1.0
 
       - name: Revalidate release tag
         env:
