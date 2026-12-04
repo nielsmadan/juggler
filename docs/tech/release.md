@@ -20,43 +20,46 @@ local and origin state and previews, but skips the tool check and every configur
 including checks and preparation. `--yes` explicitly confirms unattended use; other nonterminal
 invocations fail.
 
-Requirements: curtains, Python 3, Git 2.45+ with repository push access, Just, and the tools used by
-`just check`. History must be complete, and every `vMAJOR.MINOR.PATCH` tag must exist both locally
-and on origin and point to the same commit. Curtains never fetches: the fetched `origin/main` must
-be an ancestor of `HEAD`. The preview counts existing local commits that will be pushed. The check
-includes Xcode tests and can launch the test host app.
+Requirements: curtains 2.4 or later, Python 3, Git 2.45+ with repository push access, Just, and the
+tools used by `just check`. History must be complete, and every `vMAJOR.MINOR.PATCH` tag must exist
+both locally and on origin and point to the same commit. Curtains never fetches: the fetched
+`origin/main` must be an ancestor of `HEAD`. The preview counts existing local commits that will be
+pushed. The check includes Xcode tests and can launch the test host app.
 
 Before confirmation, checks fetch and verify the published Hooklinesinker artifact, then run
 `just check`. A missing or draft Hooklinesinker release stops the command before any version
 commit or tag is created. The preview lists a newer published HLS release, which the release
 adopts first (see [Updating HLS](#updating-hls)).
 
-After confirmation, preparation commits the new Xcode marketing version together with the SSH
-tab's installer revision, which points at the release commit's parent. That commit is immutable
-once pushed and carries the same `scripts/install-remote.sh` as the release. Curtains atomically
-pushes `main` and its annotated tag, then prints workflow and release links and finishes.
-Publication runs asynchronously; local success confirms the Git push. GitHub builds, signs, notarizes, publishes the ZIP/DMG, updates the
-Homebrew cask, and updates the Sparkle appcast. The workflow installs curtains through the
-`nielsmadan/curtaincall` action: `curtains ci validate-tag` checks that the pushed tag is annotated
-and on `main` before the build, `curtains ci previous-tag` picks the tag the release notes compare
-against, and `curtains ci publish` creates the GitHub release as a draft, uploads the ZIP/DMG and
-publishes it. Check the linked workflow for publication success or failure.
-The appcast update adds a remote commit; incorporate it before the next release.
+After confirmation, preparation commits the new Xcode marketing version, the SSH tab's installer
+revision (which points at the release commit's parent) and the release's entry at the top of
+`CHANGELOG.md`: the `feat`, `fix` and `perf` commits since the previous release, and breaking
+changes. `--dry-run` prints that entry; earlier entries are never rewritten. That commit is
+immutable once pushed and carries the same `scripts/install-remote.sh` as the release. Curtains
+atomically pushes `main` and its annotated tag, then prints workflow and release links and finishes.
+Publication runs asynchronously; local success confirms the Git push. GitHub builds, signs,
+notarizes, publishes the ZIP/DMG, updates the Homebrew cask, and updates the Sparkle appcast. The
+workflow installs curtains through the `nielsmadan/curtaincall` action: `curtains ci validate-tag`
+checks that the pushed tag is annotated and on `main` before the build, `curtains ci notes` takes
+the release notes from the version's `CHANGELOG.md` entry as tagged, plus a compare link to the
+previous tag, and `curtains ci publish` creates the GitHub release as a draft, uploads the ZIP/DMG
+and publishes it. Check the linked workflow for publication success or failure. The appcast update
+adds a remote commit; incorporate it before the next release.
 
 The workflow runs as four jobs. `build` checks that the Xcode marketing version matches the tag,
 then signs, notarizes and saves the ZIP, DMG, rendered cask and release notes as the
 `juggler-release` artifact. Only `build` holds the signing secrets, and its token is read-only.
 `publish` revalidates the tag and publishes that artifact. `homebrew` and `appcast` follow it:
 the cask update leaves a newer published cask alone and commits only on change, and
-`scripts/update_appcast.py` skips a version the feed already lists. Release notes list the
-non-`chore` commits since the previous tag.
+`scripts/update_appcast.py` skips a version the feed already lists.
 
-`scripts/release.json` declares the checks and two preparation stages. A failed preparation or push
-leaves local changes/commits/tags for inspection. A failed GitHub workflow leaves the published tag
-in place; inspect its URL and use **Re-run failed jobs** after fixing the cause. A failed `publish`,
-`homebrew` or `appcast` job then reuses the signed build, so `curtains ci publish` finds identical
-assets. Re-running `build` produces new signatures, which an already-published release refuses.
-Never replace a public tag. Curtains does not automatically resume.
+`scripts/release.json` declares the checks, the hooklinesinker pin and one preparation stage. A
+failed preparation or push leaves local changes/commits/tags for inspection. A failed GitHub
+workflow leaves the published tag in place; inspect its URL and use **Re-run failed jobs** after
+fixing the cause. A failed `publish`, `homebrew` or `appcast` job then reuses the signed build, so
+`curtains ci publish` finds identical assets. Re-running `build` produces new signatures, which an
+already-published release refuses. Never replace a public tag. Curtains does not automatically
+resume.
 
 ## Embedded Hooklinesinker
 

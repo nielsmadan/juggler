@@ -3,6 +3,7 @@
   "version_parts": 3,
   "initial_version": "0.1.0",
   "sign": true,
+  "changelog": "CHANGELOG.md",
   "preflight": [
     [
       "python3",

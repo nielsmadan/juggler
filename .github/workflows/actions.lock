@@ -9,7 +9,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'nielsmadan/curtaincall@v2.1.0'
+        - 'nielsmadan/curtaincall@v2.4.0'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -31,9 +31,9 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'nielsmadan/curtaincall@v2.1.0':
-        ref: 'v2.1.0'
-        commit: 'sha1-60bcd1a64e8a4df426414f891c61eced04d14d80'
+    'nielsmadan/curtaincall@v2.4.0':
+        ref: 'v2.4.0'
+        commit: 'sha1-0095974aee23a164162192d9346f176457395788'
         owner_id: 701154
         repo_id: 1418051787
         uses:
