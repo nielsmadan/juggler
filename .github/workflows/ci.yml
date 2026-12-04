@@ -27,6 +27,9 @@ jobs:
       - name: Build (strict, zero warnings)
         run: just build-strict ci.xcconfig
 
+      - name: Check the published hooklinesinker stages
+        run: python3 scripts/hooklinesinker.py stage --published --output "$RUNNER_TEMP/published-hooklinesinker/hooklinesinker"
+
       - name: Test packaging and integration cleanup
         run: just test-packaging
 

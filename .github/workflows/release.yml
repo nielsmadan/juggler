@@ -58,8 +58,8 @@ jobs:
 
       - name: Test packaging and integration cleanup
         run: |
-          python3 -m unittest discover -s scripts/tests -v
-          brew ruby scripts/tests/homebrew_lifecycle.rb
+          brew install just
+          just test-packaging
 
       - name: Stage published hooklinesinker
         run: python3 scripts/hooklinesinker.py stage --published
