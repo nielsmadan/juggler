@@ -16,7 +16,12 @@ pre-commit:
       priority: 3
 
 pre-push:
+  piped: true
   commands:
+    stage-published-hooklinesinker:
+      run: curtains run -- python3 scripts/hooklinesinker.py stage --published
+      priority: 1
     check:
-      run: just check
+      run: curtains run -- just check
+      priority: 2
 
