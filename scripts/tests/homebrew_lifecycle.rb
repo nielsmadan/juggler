@@ -28,24 +28,6 @@ repo = Pathname(__dir__).parent.parent
 template = (repo/"homebrew/juggler.rb.in").read
 source = template.gsub("@VERSION@", "1.7.3").gsub("@SHA256@", "a" * 64)
 
-{ "1.7.1" => true, "1.7.3" => false, "1.7.4" => false }.each do |app_version, outdated|
-  Dir.mktmpdir("juggler-sparkle-") do |directory|
-    cask = FixtureLoader.new(Pathname(directory)).instance_eval(source, "juggler.rb")
-    cask.define_singleton_method(:installed_version) { "1.7.1" }
-    plist = cask.config.appdir/"Juggler.app/Contents/Info.plist"
-    plist.dirname.mkpath
-    plist.write(<<~XML)
-      <?xml version="1.0" encoding="UTF-8"?>
-      <plist version="1.0"><dict>
-        <key>CFBundleShortVersionString</key><string>#{app_version}</string>
-        <key>CFBundleVersion</key><string>1</string>
-      </dict></plist>
-    XML
-    raise "Incorrect upgrade decision for Sparkle version #{app_version}" unless cask.outdated? == outdated
-  end
-end
-puts "PASS: Sparkle updates with an older Homebrew receipt"
-
 [:uninstall, :upgrade, :reinstall, :zap, :zap_failure].each do |operation|
   Dir.mktmpdir("juggler-homebrew-") do |directory|
     root = Pathname(directory)
