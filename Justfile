@@ -134,6 +134,11 @@ test-idle-cpu *args:
 run: build clean-registrations
     @{{app_path}}/Contents/MacOS/Juggler
 
+# Open the first-run wizard in a disposable Tart VM using a prebuilt app.
+[positional-arguments]
+onboarding-vm app=(justfile_directory() / app_path):
+    @cd {{quote(invocation_directory())}} && python3 {{quote(justfile_directory() / "scripts/tests/onboarding_vm.py")}} -- "$1"
+
 # Unregister stale copies of Juggler from LaunchServices so macOS doesn't
 # launch the wrong one when e.g. clicking a notification.
 clean-registrations:

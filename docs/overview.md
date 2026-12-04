@@ -61,6 +61,7 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 
 ### Occasional Manual Tests
 
+- [First-run onboarding](tests/onboarding-vm/README.md) - Open the wizard in a disposable Tart clone
 - [Clean Juggler and hooklinesinker integration](tests/juggler-hooklinesinker-clean-install/README.md) - Disposable macOS VM procedure and dated compatibility runs
 - [Session row layout and hidden sessions](tests/session-row-layout/README.md) - Disposable VM layout, disposition and navigation matrix
 

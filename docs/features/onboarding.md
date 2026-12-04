@@ -20,6 +20,8 @@ First-launch flow that walks new users through the setup required for Juggler to
 - Can be re-opened later from Window > Welcome to Juggler while Juggler is shown in the Dock (for reconfiguration or testing).
 - All shortcuts chosen here are also customizable in Settings > Shortcuts.
 
+For first-run testing without resetting your Mac, use the [disposable onboarding VM](../tests/onboarding-vm/README.md).
+
 ---
 
 [← Back to Overview](overview.md)
