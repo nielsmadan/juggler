@@ -10,41 +10,55 @@ Requires Codex CLI ≥ v0.114; `SessionEnd` additionally requires ≥ v0.145 (ol
 
 ## Installation
 
-Codex setup is **three separate steps** (three buttons in onboarding's Integration Hub and in Settings → Integration), plus an optional shared app server control described below. They are independent and idempotent - run them in order:
+Onboarding's Integration Hub requires four steps before **Done** is enabled:
 
-1. **Install Hooks**: `hooklinesinker hooks install --agent codex` registers all events in
+1. **Track each terminal pane separately**: Juggler checks for `daemon_auto_start = false` under `[features]` in
+   `~/.codex/config.toml` when the sheet opens. If it is already set, the step is checked.
+   Otherwise **Disable Shared Server** writes and verifies it. Disabling the server turns off
+   `codex queue` and messaging between sessions. Choose **Cancel** to keep those features
+   rather than setting up Codex tracking.
+   Open **Manual Instructions** to edit the file yourself. **Copy Config** copies the setting.
+   Add or replace it under `[features]`, save, then click **Recheck Setting**. Create the table if missing; if `features` uses
+   inline or dotted keys, move them into the table first.
+2. **Install Hooks**: `hooklinesinker hooks install --agent codex` registers the events in
    `~/.codex/hooks.json`, each calling `<promoted binary> ingest --agent codex --event <Event>`.
-   Ten with the pinned hooklinesinker 1.0.3; twelve once the pin moves to the child-tracking
-   release. Nothing is copied into `~/.codex/hooks/juggler/` any more.
-2. **Enable Feature Flag**: sets `[features] hooks = true` in `~/.codex/config.toml`. Codex ignores `hooks.json` entirely unless this flag is on.
-3. **Enable in Codex**: writes `[hooks.state]` trust records to `config.toml` so the hooks run without the manual `/hooks` review. This bypasses Codex's own trust-enabling flow; the alternative is to skip this step and run `/hooks` inside Codex to approve the hooks manually.
+3. **Enable Hooks**: sets `[features] hooks = true` in `~/.codex/config.toml`. Codex ignores
+   `hooks.json` unless the flag is on.
+4. **Trust Hooks**: writes `[hooks.state]` trust records to `config.toml`, bypassing Codex's
+   hook review. Alternatively, approve the hooks with `/hooks` in Codex and click **Recheck**.
 
-An optional fourth control, **Disable Shared App Server**, sets `[features] daemon_auto_start =
-false` (its counterpart button sets it back to `true`). It is not part of the "configured" check.
-Codex 0.157+ defaults that feature on: every TUI becomes a thin client of one managed app server,
-and hooks run with that server's environment, snapshotted when it started. Every session then
-reports the terminal (`ITERM_SESSION_ID`, `KITTY_WINDOW_ID`, `WEZTERM_PANE`, `TMUX_PANE`) of
-whichever pane launched the server, so Juggler collapses them into one row. The hook payload
-carries no client identity, so neither hooklinesinker nor Juggler can recover the real pane
+**Recheck** reads the current setup without making changes. **Done** checks all four steps again
+before closing the sheet. The permission-event toggle under **Optional Settings** does not affect
+completion. To reverse the global server change, use **Re-enable Shared App Server** in
+Settings → Integration.
+
+### Why separate servers are required
+
+Codex 0.157+ defaults to one shared app server. Hooks inherit the server's environment, so each
+session reports the terminal ID of the pane that started the server. Juggler sees one pane and shows
+one row. The hook payload carries no client identity for recovering the real pane
 ([openai/codex#48500](https://github.com/openai/codex/issues/48500); a client-env allowlist is
 proposed in [#44902](https://github.com/openai/codex/issues/44902)).
 
-Disabling the shared server breaks `codex queue` and other cross-session messaging, which need it.
-A server that is already running keeps its sessions until `codex app-server daemon stop`, which
-ends them. Launching with `codex --no-daemon`, or any launcher that gives each session its own app
-server started from that session's pane, avoids the problem without the config change.
+Disabling the shared server turns off `codex queue` and other cross-session messaging. The setting
+applies to new launches that use the global setting. Juggler doesn't read profile or launch
+overrides, stop an existing server, or move its sessions. If you run `codex app-server daemon stop`
+yourself, it ends the sessions attached to that server.
 
-`CodexSetupController` drives all of them. Step 1 goes through `HooklinesinkerClient`; steps 2 and
-3 and the shared app server control stay in `CodexHooksInstaller` (`Services/CodexHooksInstaller.swift`), which backs an existing
-`config.toml` up once to `<path>.juggler-backup` before its first write.
+### Config ownership
 
-**Files involved:**
+`CodexSetupController` uses `HooklinesinkerClient` for hook registration. `CodexHooksInstaller`
+handles the separate-server setting, hook feature flag, and trust. It backs up an existing
+`config.toml` once to `config.toml.juggler-backup` before its first write. If the config is a
+symlink, Juggler updates the target file and keeps the link.
+
 - `~/.codex/hooks.json` — event → hook registration, owned by hooklinesinker.
-- `~/.codex/config.toml` — feature flag (`[features] hooks`) and trust records (`[hooks.state]`), owned by Juggler.
+- `~/.codex/config.toml` — Juggler can edit `[features] daemon_auto_start`, `[features] hooks`,
+  and `[hooks.state]` trust records.
 
-Remote hosts use `scripts/install-remote.sh`, which downloads and checksum-verifies a
-hooklinesinker release and runs step 1 only. Steps 2 and 3 have to be done by hand there — the
-script says so — because there is no Juggler app on that machine to compute the trust hashes.
+On remote hosts, `scripts/install-remote.sh` downloads and verifies a hooklinesinker release
+and registers the hooks. Enable the feature flag, approve the hooks in Codex, and configure
+separate servers on the machine that runs Codex.
 
 ## Payload
 
@@ -74,7 +88,7 @@ child-tracking release.
 
 Codex emits `Interrupt` when the user cancels a turn. Registering only `Stop` leaves that
 session working. Existing installations need **Install Hooks** and trust approval for the new
-events through **Enable in Codex** or `/hooks`.
+events through **Trust Hooks** or `/hooks`.
 
 The mapping now lives in hooklinesinker (`src/normalize.rs`), which puts the resulting `phase`
 straight on the wire — the v1 path never reaches `HookEventMapper`. Event and tool names are
@@ -135,7 +149,7 @@ trusted_hash = "sha256:<hex>"
 
 `enableInCodex` re-reads `hooks status --agent codex --json` first, because an install since the last refresh can have moved the group index the key is built from.
 
-`isEnabledInCodex` returns true only when hooklinesinker reports the Codex hooks `installed`, it reported at least one entry, and config.toml has a matching `trusted_hash` for *every* reported entry. Checking the reported entries rather than a fixed count keeps this correct whether the installed hooklinesinker registers fewer events (an older release) or more (a newer one). Any missing/unparseable `hooks.json`, a non-`installed` status, or a hash mismatch → false, which is what drives the "Enable in Codex" button's status indicator.
+`isEnabledInCodex` returns true only when hooklinesinker reports the Codex hooks `installed`, it reported at least one entry, and config.toml has a matching `trusted_hash` for *every* reported entry. Checking the reported entries rather than a fixed count keeps this correct whether the installed hooklinesinker registers fewer events (an older release) or more (a newer one). Any missing/unparseable `hooks.json`, a non-`installed` status, or a hash mismatch → false, which is what drives the "Trust Hooks" button's status indicator.
 
 ## Reset
 
@@ -182,9 +196,9 @@ Codex does not fire `SessionEnd` on `/new`, `/clear`, fork, resume, or compactio
 
 ### Auto-sync re-trusts newly registered entries only for users who already trusted Juggler's hooks
 
-`IntegrationSync` reinstalls Codex hooks when `hooks status` reports `drifted`, but writing a `[hooks.state]` entry is a different act: it bypasses the `/hooks` review Codex asks the user for. So the re-trust is gated on `CodexHooksInstaller.hasExistingTrustEntries`, sampled *before* the reinstall (the re-merge can shift group indices, which are part of the trust key). With an existing matching entry we are refreshing a grant the user already made — and that refresh writes trust for *every* entry hooklinesinker now reports, including one added since the user last trusted, such as the two Codex subagent hooks. With no existing entry we re-register and stop, and the setup UI shows "Enable in Codex" as outstanding: first-time trust always stays with **Enable in Codex** or `/hooks`, never auto-sync. The check matches a full key+hash pair rather than prefix-matching the hooks.json path, so a user's own hook registered in the same file is never read as consent.
+`IntegrationSync` reinstalls Codex hooks when `hooks status` reports `drifted`, but writing a `[hooks.state]` entry is a different act: it bypasses the `/hooks` review Codex asks the user for. So the re-trust is gated on `CodexHooksInstaller.hasExistingTrustEntries`, sampled *before* the reinstall (the re-merge can shift group indices, which are part of the trust key). With an existing matching entry we are refreshing a grant the user already made — and that refresh writes trust for *every* entry hooklinesinker now reports, including one added since the user last trusted, such as the two Codex subagent hooks. With no existing entry we re-register and stop, and the setup UI shows "Trust Hooks" as outstanding: first-time trust always stays with **Trust Hooks** or `/hooks`, never auto-sync. The check matches a full key+hash pair rather than prefix-matching the hooks.json path, so a user's own hook registered in the same file is never read as consent.
 
-The feature-flag gate alone was not enough: `features.hooks = true` is setup step 2, while the trust bypass is step 3, so a user who enabled the flag and then chose Codex's own review would have had entries written for them at launch.
+Enabling `features.hooks = true` does not imply consent to bypass the trust review. A user can enable hooks and still choose to review them in Codex.
 
 ### Adding an event is hooklinesinker's job now
 
@@ -192,8 +206,8 @@ Events are registered into `hooks.json` at install time, so adding one does not 
 installs on its own. hooklinesinker's own `hooks status` reports `drifted` when a registered
 event is missing, and `IntegrationSync` reinstalls on exactly that signal — `missing` means the
 user never installed (reinstalling would be uninvited) and `unsupported` means a config shape we
-must not rewrite. Adding an event therefore means changing `CODEX_EVENTS` in hooklinesinker, and
-keeping `CodexHooksInstaller.agentEvents` in step so trust covers the new entry.
+must not rewrite. Add events to `CODEX_EVENTS` in hooklinesinker. Juggler derives trust entries
+from the hook registrations that hooklinesinker reports.
 
 ### No Separate Failure Event
 

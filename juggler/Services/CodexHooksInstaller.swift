@@ -5,6 +5,9 @@ enum CodexHooksError: LocalizedError, Equatable {
     case hooksNotRegistered(String)
     case hooksUnsupported(String)
     case configUnsupported
+    case featuresUnsupported
+    case configLinkTargetUnavailable
+    case backupUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +17,12 @@ enum CodexHooksError: LocalizedError, Equatable {
             "Codex hooks.json at \(path) has a shape Juggler can't safely edit. Fix or remove it, then retry."
         case .configUnsupported:
             "Codex config.toml has malformed strings, brackets, or table headers. Fix it, then retry."
+        case .featuresUnsupported:
+            "Juggler can't verify these feature settings. Use a single [features] table with boolean flags, then recheck."
+        case .configLinkTargetUnavailable:
+            "Codex config.toml is a link to a missing file. Restore the target, then recheck."
+        case .backupUnavailable:
+            "The config.toml.juggler-backup path is not a readable backup file. Repair or move it, then retry."
         }
     }
 }
@@ -63,8 +72,14 @@ enum CodexHooksInstaller {
     /// Returns true if the hooks feature is enabled in the [features] section.
     /// Accepts the current `hooks` key and the deprecated `codex_hooks` alias.
     static func isFeatureFlagEnabled(at path: String = configTOMLPath) -> Bool {
-        guard let lines = featureLines(at: path) else { return false }
-        return featureValue("hooks", in: lines) ?? featureValue("codex_hooks", in: lines) ?? false
+        do {
+            let lines = try featureLines(at: path)
+            return try boolAssignment("hooks", in: lines, range: lines.indices)?.value
+                ?? boolAssignment("codex_hooks", in: lines, range: lines.indices)?.value
+                ?? false
+        } catch {
+            return false
+        }
     }
 
     /// Sets `[features] daemon_auto_start`. Codex 0.157+ defaults it to true, which runs every
@@ -73,49 +88,68 @@ enum CodexHooksInstaller {
         try setFeature(sharedAppServerFeature, to: enabled, at: path)
     }
 
-    static func isSharedAppServerDisabled(at path: String = configTOMLPath) -> Bool {
-        guard let lines = featureLines(at: path) else { return false }
-        return featureValue(sharedAppServerFeature, in: lines) == false
+    static func isSharedAppServerDisabled(at path: String = configTOMLPath) throws -> Bool {
+        let lines = try featureLines(at: path)
+        return try boolAssignment(sharedAppServerFeature, in: lines, range: lines.indices)?.value == false
     }
+
+    static let disableSharedAppServerLine = "\(sharedAppServerFeature) = false"
 
     private static let sharedAppServerFeature = "daemon_auto_start"
 
     private static func setFeature(
         _ key: String, to value: Bool, replacingLegacyKey legacyKey: String? = nil, at path: String
     ) throws {
-        let fm = FileManager.default
-        let existed = fm.fileExists(atPath: path)
-        let original = try existed ? String(contentsOfFile: path, encoding: .utf8) : ""
-
-        let updated = try editedTOML(original: original, key: key, value: value, legacyKey: legacyKey)
-        if updated != original {
-            let backupPath = path + ".juggler-backup"
-            if existed, !fm.fileExists(atPath: backupPath) {
-                try original.write(toFile: backupPath, atomically: true, encoding: .utf8)
-            }
-            try updated.write(toFile: path, atomically: true, encoding: .utf8)
+        try editConfig(at: path) { original in
+            try editedTOML(original: original, key: key, value: value, legacyKey: legacyKey)
         }
     }
 
-    private static func featureLines(at path: String) -> [String]? {
-        guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let lines = try? scannedTOMLLines(contents) else {
+    private static func readConfig(at path: String) throws -> String? {
+        do {
+            return try String(contentsOfFile: path, encoding: .utf8)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
+                throw CodexHooksError.configLinkTargetUnavailable
+            }
             return nil
         }
-        var currentSection = ""
-        var features: [String] = []
-        for (_, line) in lines {
-            if line.hasPrefix("[") {
-                currentSection = String(line.dropFirst().dropLast())
-            } else if currentSection == "features" {
-                features.append(line)
-            }
-        }
-        return features
     }
 
-    private static func featureValue(_ key: String, in featureLines: [String]) -> Bool? {
-        featureLines.lazy.compactMap { parseBoolAssignment(line: $0, key: key) }.first
+    private static func editConfig(at path: String, transform: (String) throws -> String) throws {
+        let fm = FileManager.default
+        let config = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let original = try readConfig(at: config.path)
+        let updated = try transform(original ?? "")
+        guard updated != (original ?? "") else { return }
+
+        if let original {
+            let backupPath = path + ".juggler-backup"
+            if fm.fileExists(atPath: backupPath) || (try? fm.destinationOfSymbolicLink(atPath: backupPath)) != nil {
+                let target = URL(fileURLWithPath: backupPath).resolvingSymlinksInPath()
+                guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                      fm.isReadableFile(atPath: target.path) else { throw CodexHooksError.backupUnavailable }
+            } else {
+                try original.write(toFile: backupPath, atomically: true, encoding: .utf8)
+            }
+        } else {
+            let parent = config.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parent.path) {
+                try fm.createDirectory(
+                    at: parent,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            }
+        }
+        try updated.write(to: config, atomically: true, encoding: .utf8)
+    }
+
+    private static func featureLines(at path: String) throws -> [String] {
+        guard let contents = try readConfig(at: path) else { return [] }
+        let lines = try scannedTOMLLines(contents).map(\.statement)
+        guard let range = try featureRange(in: lines) else { return [] }
+        return Array(lines[range])
     }
 
     static func isAutoReviewEnabled(at path: String = configTOMLPath) -> Bool {
@@ -176,21 +210,8 @@ enum CodexHooksInstaller {
             throw CodexHooksError.hooksNotRegistered(hooksJSONPath)
         }
 
-        let fm = FileManager.default
-        let existed = fm.fileExists(atPath: path)
-        let original = try existed ? String(contentsOfFile: path, encoding: .utf8) : ""
-
-        let updated = try upsertTrustEntries(
-            original: original,
-            entries: entries,
-            hooksJSONPath: hooksJSONPath
-        )
-        if updated != original {
-            let backupPath = path + ".juggler-backup"
-            if existed, !fm.fileExists(atPath: backupPath) {
-                try original.write(toFile: backupPath, atomically: true, encoding: .utf8)
-            }
-            try updated.write(toFile: path, atomically: true, encoding: .utf8)
+        try editConfig(at: path) { original in
+            try upsertTrustEntries(original: original, entries: entries, hooksJSONPath: hooksJSONPath)
         }
     }
 
@@ -481,32 +502,11 @@ enum CodexHooksInstaller {
 
         let scannedLines = try scannedTOMLLines(original)
         var lines = scannedLines.map(\.raw)
-        var currentSection = ""
-        var featuresEnd: Int? // index *after* last line of [features] (exclusive)
-        var keyLineIndex: Int?
-        var legacyLineIndex: Int?
-
-        for (idx, scannedLine) in scannedLines.enumerated() {
-            let line = scannedLine.statement
-            if line.hasPrefix("[") {
-                if currentSection == "features" {
-                    featuresEnd = idx
-                }
-                currentSection = String(line.dropFirst().dropLast())
-                continue
-            }
-            if currentSection == "features" {
-                if parseBoolAssignment(line: line, key: key) != nil {
-                    keyLineIndex = idx
-                }
-                if let legacyKey, parseBoolAssignment(line: line, key: legacyKey) != nil {
-                    legacyLineIndex = idx
-                }
-            }
-        }
-        if currentSection == "features", featuresEnd == nil {
-            featuresEnd = lines.count
-        }
+        let statements = scannedLines.map(\.statement)
+        let features = try featureRange(in: statements)
+        let range = features ?? statements.endIndex ..< statements.endIndex
+        let keyLineIndex = try boolAssignment(key, in: statements, range: range)?.index
+        let legacyLineIndex = try legacyKey.flatMap { try boolAssignment($0, in: statements, range: range)?.index }
 
         if let keyLineIndex {
             lines[keyLineIndex] = assignment
@@ -521,7 +521,7 @@ enum CodexHooksInstaller {
             return joinPreservingTrailingNewline(lines: lines, original: original)
         }
 
-        if var featuresEnd {
+        if var featuresEnd = features?.upperBound {
             while featuresEnd > 0, lines[featuresEnd - 1].trimmingCharacters(in: .whitespaces).isEmpty {
                 featuresEnd -= 1
             }
@@ -543,22 +543,72 @@ enum CodexHooksInstaller {
         return out
     }
 
-    /// Returns Bool if `line` is `<key> = true|false`, tolerating surrounding whitespace
-    /// and a trailing `# comment`. Returns nil otherwise.
-    private static func parseBoolAssignment(line: String, key: String) -> Bool? {
-        let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        let lhs = parts[0].trimmingCharacters(in: .whitespaces)
-        guard lhs == key else { return nil }
-        // Strip a trailing `# comment` — a bare bool value cannot legally contain `#`.
-        var rhs = parts[1].trimmingCharacters(in: .whitespaces)
-        if let hashIndex = rhs.firstIndex(of: "#") {
-            rhs = String(rhs[..<hashIndex]).trimmingCharacters(in: .whitespaces)
+    private static func featureRange(in statements: [String]) throws -> Range<Int>? {
+        let headers = statements.indices.filter { statements[$0].hasPrefix("[") }
+        let root = statements[..<(headers.first ?? statements.endIndex)]
+        guard try !root.contains(where: { try leadingKey(in: $0[...]).name == "features" }) else {
+            throw CodexHooksError.featuresUnsupported
         }
-        switch rhs {
-        case "true": return true
-        case "false": return false
-        default: return nil
+        let features = try headers.filter { index in
+            let header = statements[index]
+            let isArray = header.hasPrefix("[[")
+            let brackets = isArray ? 2 : 1
+            let key = try leadingKey(in: header.dropFirst(brackets).dropLast(brackets))
+            guard key.name == "features" else { return false }
+            guard !isArray, key.rest.isEmpty else { throw CodexHooksError.featuresUnsupported }
+            return true
         }
+        guard features.count <= 1 else { throw CodexHooksError.featuresUnsupported }
+        guard let start = features.first else { return nil }
+        let end = headers.first(where: { $0 > start }) ?? statements.endIndex
+        return (start + 1) ..< end
+    }
+
+    private static func boolAssignment(
+        _ key: String, in statements: [String], range: Range<Int>
+    ) throws -> (index: Int, value: Bool)? {
+        let matches = try range.compactMap { index -> (Int, Bool)? in
+            let (name, rest) = try leadingKey(in: statements[index][...])
+            guard name == key else { return nil }
+            guard rest.first == "=", let value = Bool(rest.dropFirst().trimmingCharacters(in: .whitespaces)) else {
+                throw CodexHooksError.featuresUnsupported
+            }
+            return (index, value)
+        }
+        guard matches.count <= 1 else { throw CodexHooksError.featuresUnsupported }
+        return matches.first
+    }
+
+    private static func leadingKey(in text: Substring) throws -> (name: String, rest: Substring) {
+        let trimmed = text.drop(while: \.isWhitespace)
+        if let quote = trimmed.first, quote == "\"" || quote == "'" {
+            return try quotedKey(in: trimmed, quote: quote)
+        }
+        let name = trimmed.prefix(while: { !$0.isWhitespace && $0 != "." && $0 != "=" })
+        return (String(name), trimmed.dropFirst(name.count).drop(while: \.isWhitespace))
+    }
+
+    private static func quotedKey(in text: Substring, quote: Character) throws -> (String, Substring) {
+        let start = text.index(after: text.startIndex)
+        var index = start
+        while index < text.endIndex {
+            let char = text[index]
+            if char == quote {
+                let end = text.index(after: index)
+                let rest = text[end...].drop(while: \.isWhitespace)
+                if quote == "'" {
+                    return (String(text[start ..< index]), rest)
+                }
+                guard let name = try? JSONDecoder().decode(String.self, from: Data(text[..<end].utf8)) else {
+                    throw CodexHooksError.featuresUnsupported
+                }
+                return (name, rest)
+            }
+            text.formIndex(after: &index)
+            if quote == "\"", char == "\\", index < text.endIndex {
+                text.formIndex(after: &index)
+            }
+        }
+        throw CodexHooksError.featuresUnsupported
     }
 }

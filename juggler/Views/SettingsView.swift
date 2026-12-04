@@ -428,6 +428,7 @@ struct IntegrationSettingsView: View {
             codexController.refresh()
             antigravityController.refresh()
         }
+        .onDisappear(perform: codexController.cancelStatusCheck)
         .task {
             await refreshAgentHookStatus()
         }
@@ -660,7 +661,7 @@ struct IntegrationSettingsView: View {
                 Button(codexController.hooksInstalled ? "Reinstall Hooks" : "Install Hooks") {
                     codexController.installHooks()
                 }
-                .disabled(codexController.isInstallingHooks)
+                .disabled(codexController.isBusy)
 
                 HStack {
                     Text("Feature Flag")
@@ -674,13 +675,13 @@ struct IntegrationSettingsView: View {
                     }
                 }
 
-                Button(codexController.featureFlagEnabled ? "Re-check Flag" : "Enable Feature Flag") {
+                Button(codexController.featureFlagEnabled ? "Re-apply Flag" : "Enable Hooks") {
                     codexController.enableFlag()
                 }
-                .disabled(codexController.isEnablingFlag)
+                .disabled(codexController.isBusy)
 
                 HStack {
-                    Text("Enable in Codex")
+                    Text("Hook Trust")
                     Spacer()
                     if codexController.enabledInCodex {
                         Label("Trusted", systemImage: "checkmark.circle.fill")
@@ -697,16 +698,16 @@ struct IntegrationSettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-                if let error = codexController.errorMessage {
+                if let error = codexController.hooksErrorMessage {
                     Text(error)
                         .foregroundStyle(.red)
                         .font(.caption)
                 }
 
-                Button(codexController.enabledInCodex ? "Re-apply Trust" : "Enable in Codex") {
+                Button(codexController.enabledInCodex ? "Re-apply Trust" : "Trust Hooks") {
                     codexController.enableInCodex()
                 }
-                .disabled(codexController.isEnablingInCodex)
+                .disabled(codexController.isBusy)
 
                 HStack {
                     Text("Shared App Server")
@@ -715,8 +716,11 @@ struct IntegrationSettingsView: View {
                         Label("Disabled", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     } else {
-                        Label("Enabled", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.secondary)
+                        Label(
+                            codexController.sharedAppServerErrorMessage == nil ? "Enabled" : "Not Verified",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .foregroundStyle(.secondary)
                     }
                 }
 
@@ -724,10 +728,17 @@ struct IntegrationSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                if let error = codexController.sharedAppServerErrorMessage {
+                    Text(error)
+                        .foregroundStyle(.red)
+                        .font(.caption)
+                    Button("Recheck", action: codexController.refreshSharedAppServer)
+                }
+
                 Button(codexController.sharedAppServerButtonTitle) {
                     codexController.toggleSharedAppServer()
                 }
-                .disabled(codexController.isChangingSharedAppServer)
+                .disabled(codexController.isBusy)
             }
 
             Section("Pi") {

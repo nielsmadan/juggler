@@ -148,10 +148,12 @@ fi
 
 if [ "$codex_seen" -eq 1 ]; then
     echo ""
-    echo "Codex needs two more steps that only you can take on this host:"
-    echo "  1. set [features] hooks = true in ~/.codex/config.toml"
-    echo "  2. run /hooks inside Codex and approve the hooklinesinker entries"
-    echo "Neither is written for you here: trust records are the host application's business,"
+    echo "Codex needs three more steps that only you can take on this host:"
+    echo "  1. set daemon_auto_start = false under [features] in ~/.codex/config.toml for separate panes"
+    echo "     This disables codex queue and other cross-session messaging on this host."
+    echo "  2. set hooks = true under the same [features] table"
+    echo "  3. run /hooks inside Codex and approve the hooklinesinker entries"
+    echo "These changes are not made for you here: trust records are the host application's business,"
     echo "and hooklinesinker never edits config.toml."
 fi
 

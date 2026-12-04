@@ -128,23 +128,26 @@ struct HooklinesinkerClient: Sendable {
     static let consumerName = "juggler"
 
     /// Enough for a doctor dump; a runaway process can't flood memory or the log.
-    private static let maxCapturedBytes = 262_144
+    private nonisolated static let maxCapturedBytes = 262_144
 
     let bundledExecutablePath: String
     let dataRoot: String
     let environmentOverrides: [String: String]
     private let sinkURLOverride: String?
+    private let statusTimeout: Duration
 
     init(
         bundledExecutablePath: String = HooklinesinkerClient.defaultBundledExecutablePath,
         dataRoot: String = HooklinesinkerClient.defaultDataRoot,
         environmentOverrides: [String: String] = [:],
-        sinkURL: String? = nil
+        sinkURL: String? = nil,
+        statusTimeout: Duration = .seconds(15)
     ) {
         self.bundledExecutablePath = bundledExecutablePath
         self.dataRoot = dataRoot
         self.environmentOverrides = environmentOverrides
         sinkURLOverride = sinkURL
+        self.statusTimeout = statusTimeout
     }
 
     /// Falls back to `Contents/MacOS` when the auxiliary-executable lookup fails; a missing
@@ -200,7 +203,10 @@ struct HooklinesinkerClient: Sendable {
     }
 
     func hookStatus(agent: HooklinesinkerAgent) async throws -> HooklinesinkerHookStatus {
-        let (command, root) = try await envelope(["hooks", "status", "--agent", agent.rawValue, "--json"])
+        let (command, root) = try await envelope(
+            ["hooks", "status", "--agent", agent.rawValue, "--json"],
+            timeout: statusTimeout
+        )
         guard let rawState = root["state"] as? String, let state = HooklinesinkerState(rawValue: rawState) else {
             throw HooklinesinkerClientError.malformedOutput(
                 command: command, detail: "unknown hook state \(root["state"] ?? "none")"
@@ -266,9 +272,10 @@ struct HooklinesinkerClient: Sendable {
     // MARK: - Process plumbing
 
     /// Runs a command whose stdout is a versioned JSON envelope, returning its label and root object.
-    private func envelope(_ arguments: [String]) async throws -> (command: String, root: [String: Any]) {
+    private func envelope(_ arguments: [String],
+                          timeout: Duration? = nil) async throws -> (command: String, root: [String: Any]) {
         let command = arguments.joined(separator: " ")
-        let result = await run(executable: stableExecutablePath, arguments: arguments)
+        let result = await run(executable: stableExecutablePath, arguments: arguments, timeout: timeout)
         guard result.isSuccess else {
             throw HooklinesinkerClientError.commandFailed(
                 command: command, status: result.exitStatus, standardError: result.standardError
@@ -295,7 +302,7 @@ struct HooklinesinkerClient: Sendable {
             : bundledExecutablePath
     }
 
-    private func run(executable: String, arguments: [String]) async -> HooklinesinkerResult {
+    private func run(executable: String, arguments: [String], timeout: Duration? = nil) async -> HooklinesinkerResult {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             return HooklinesinkerResult(
                 exitStatus: -1,
@@ -312,6 +319,9 @@ struct HooklinesinkerClient: Sendable {
             environment[key] = value
         }
         process.environment = environment
+        if let timeout {
+            return await Self.runStatusProcess(process, timeout: timeout)
+        }
 
         let outputPipe = Pipe()
         let errorPipe = Pipe()
@@ -347,7 +357,63 @@ struct HooklinesinkerClient: Sendable {
         )
     }
 
-    private static func boundedString(_ data: Data) -> String {
+    @concurrent
+    private static func runStatusProcess(_ process: Process, timeout: Duration) async -> HooklinesinkerResult {
+        guard let output = tmpfile() else {
+            return HooklinesinkerResult(exitStatus: -1, standardOutput: "", standardError: "Cannot capture hook status")
+        }
+        defer { fclose(output) }
+        guard let errorOutput = tmpfile() else {
+            return HooklinesinkerResult(exitStatus: -1, standardOutput: "", standardError: "Cannot capture hook errors")
+        }
+        defer { fclose(errorOutput) }
+        let stdout = FileHandle(fileDescriptor: fileno(output))
+        let stderr = FileHandle(fileDescriptor: fileno(errorOutput))
+        process.standardOutput = stdout
+        process.standardError = stderr
+        do {
+            try Task.checkCancellation()
+            let (exit, completion) = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in completion.finish() }
+            try process.run()
+            try await waitForStatusExit(exit, timeout: timeout)
+            func captured(_ handle: FileHandle) throws -> String {
+                try handle.seek(toOffset: 0)
+                return try Self.boundedString(handle.read(upToCount: Self.maxCapturedBytes) ?? Data())
+            }
+            return try HooklinesinkerResult(exitStatus: process.terminationStatus, standardOutput: captured(stdout),
+                                            standardError: captured(stderr))
+        } catch {
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
+            return HooklinesinkerResult(exitStatus: -1, standardOutput: "", standardError: error.localizedDescription)
+        }
+    }
+
+    @concurrent
+    private static func waitForStatusExit(_ exit: AsyncStream<Void>, timeout: Duration) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var iterator = exit.makeAsyncIterator()
+                _ = await iterator.next()
+                try Task.checkCancellation()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw StatusTimeout()
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    private struct StatusTimeout: LocalizedError {
+        nonisolated var errorDescription: String? { "Timed out waiting for hook status." }
+    }
+
+    private nonisolated static func boundedString(_ data: Data) -> String {
         String(bytes: data.prefix(maxCapturedBytes), encoding: .utf8)
             ?? "hooklinesinker output contains invalid or truncated UTF-8"
     }

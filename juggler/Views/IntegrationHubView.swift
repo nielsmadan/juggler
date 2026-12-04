@@ -194,7 +194,7 @@ struct IntegrationHubView: View {
         }
         .sheet(isPresented: $showingCodexSetup) {
             CodexSetupView(isConfigured: $progress.codex, isEnabled: $codexEnabled)
-                .frame(width: 540, height: 760)
+                .frame(width: 640, height: 640)
         }
         .sheet(isPresented: $showingPiSetup) {
             PiSetupView(isConfigured: $progress.pi)
@@ -883,126 +883,229 @@ struct CodexSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppStorageKeys.codexIgnorePermissionEvents) private var codexIgnorePermissionEvents = false
     @State private var controller = CodexSetupController()
+    @State private var showsManualInstructions = false
+    @State private var copiedConfig = false
+    @State private var isFinishing = false
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Codex Setup")
-                .font(.title2)
-                .fontWeight(.bold)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Set up Codex")
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
 
-            Text(
-                "Juggler installs hooks for Codex, enables the hooks feature flag, and trusts the hooks so Codex runs them."
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-
-            VStack(alignment: .leading, spacing: 16) {
-                SetupStep(
-                    number: 1,
-                    isComplete: controller.hooksInstalled,
-                    title: "Install Hooks",
-                    detail: "Registers Juggler's hook events in ~/.codex/hooks.json"
-                )
-
-                SetupStep(
-                    number: 2,
-                    isComplete: controller.featureFlagEnabled,
-                    title: "Enable Feature Flag",
-                    detail: "Sets features.hooks = true in ~/.codex/config.toml"
-                )
-
-                SetupStep(
-                    number: 3,
-                    isComplete: controller.enabledInCodex,
-                    title: "Enable in Codex",
-                    detail: "Trusts Juggler's hooks so Codex runs them"
-                )
-            }
-            .padding()
-            .background(Color.secondary.opacity(0.1))
-            .cornerRadius(8)
-
-            Text(
-                "\"Enable in Codex\" bypasses Codex's own hook review. Alternatively, run /hooks in Codex and trust the Juggler hooks manually."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-
-            SettingWithDescription(
-                description: "Codex emits the same permission event before Auto Review and manual approval. "
-                    + "Ignoring it prevents Auto Review from briefly putting the session in Juggler's permission "
-                    + "queue, but also hides manual permission prompts. On first setup, Juggler preselects this from "
-                    + "the global Codex config; profile and command-line overrides are not detected."
-            ) {
-                Toggle("Ignore Codex permission events", isOn: $codexIgnorePermissionEvents)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 8) {
-                SetupStep(
-                    isComplete: controller.sharedAppServerDisabled,
-                    title: "Separate App Server per Session (optional)",
-                    detail: "Sets features.daemon_auto_start = false in ~/.codex/config.toml"
-                )
-                Text(.init(CodexSetupController.sharedAppServerCaption))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(controller.sharedAppServerButtonTitle) {
-                    controller.toggleSharedAppServer()
+                    setupSteps
+                        .disabled(isFinishing)
                 }
-                .disabled(controller.isChangingSharedAppServer)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollBounceBehavior(.basedOnSize)
 
-            if let error = controller.errorMessage {
-                Text(error)
-                    .foregroundStyle(.red)
-                    .font(.caption)
-            }
-
-            VStack(spacing: 8) {
-                HStack(spacing: 12) {
-                    Button(controller.hooksInstalled ? "Reinstall Hooks" : "Install Hooks") {
-                        controller.installHooks()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(controller.isInstallingHooks)
-
-                    Button(controller.featureFlagEnabled ? "Re-check Flag" : "Enable Feature Flag") {
-                        controller.enableFlag()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(controller.isEnablingFlag)
-                }
-
-                Button(controller.enabledInCodex ? "Re-apply Trust" : "Enable in Codex") {
-                    controller.enableInCodex()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(controller.isEnablingInCodex)
-            }
-
-            Spacer()
+            Divider()
 
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Done") {
-                    isConfigured = true
-                    isEnabled = true
-                    dismiss()
+                if controller.isBusy || isFinishing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Updating Codex setup")
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!controller.allComplete)
+                recheckSetupButton
+                    .disabled(controller.isBusy || isFinishing)
+                Button("Done") { isFinishing = true }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!controller.allComplete || controller.isBusy || isFinishing)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
         }
-        .padding()
         .onAppear {
             controller.initializePermissionEventPreference()
             controller.refresh()
+        }
+        .onDisappear(perform: controller.cancelStatusCheck)
+        .task(id: isFinishing) {
+            guard isFinishing else { return }
+            defer { isFinishing = false }
+            await controller.finishSetup {
+                isConfigured = true
+                isEnabled = true
+                dismiss()
+            }
+        }
+    }
+
+    private var setupSteps: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            numberedStep(1, complete: controller.sharedAppServerDisabled) {
+                trackingStep
+            }
+
+            Divider()
+            hookRow(2, title: "Install hooks", detail: "Let Codex notify Juggler about session activity.",
+                    complete: controller.hooksInstalled,
+                    button: controller.hooksInstalled ? "Reinstall Hooks" : "Install Hooks",
+                    action: controller.installHooks)
+            Divider()
+            hookRow(3, title: "Enable hook events", detail: "Turn on hooks in your Codex settings.",
+                    complete: controller.featureFlagEnabled,
+                    button: controller.featureFlagEnabled ? "Re-apply Flag" : "Enable Hooks",
+                    action: controller.enableFlag)
+            Divider()
+            hookRow(4,
+                    title: "Trust the hooks",
+                    detail: "Trust Hooks skips Codex’s review. To review first, use `/hooks` in Codex, then click Recheck.",
+                    complete: controller.enabledInCodex,
+                    button: controller.enabledInCodex ? "Re-apply Trust" : "Trust Hooks",
+                    action: controller.enableInCodex)
+
+            if let error = controller.hooksErrorMessage { setupError(error) }
+            Divider()
+            optionalSettings
+                .padding(.leading, 32)
+        }
+        .padding(16)
+        .background(.background.secondary, in: .rect(cornerRadius: 10))
+    }
+
+    private func numberedStep(_ number: Int, complete: Bool, @ViewBuilder content: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: complete ? "checkmark.circle.fill" : "\(number).circle")
+                .font(.title3)
+                .foregroundStyle(complete ? Color.green : Color.secondary)
+                .frame(width: 22)
+                .accessibilityLabel("Step \(number), \(complete ? "complete" : "not complete")")
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var trackingStep: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Track each terminal pane separately")
+                .font(.headline)
+            if controller.sharedAppServerDisabled {
+                Text("The shared server is off in your global Codex settings.")
+            } else {
+                Text(
+                    "By default, Codex 0.157 and later share a background process that reports one terminal for every pane. Turn off this shared server so Juggler can tell new sessions apart."
+                )
+                .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Turning it off disables messaging between Codex sessions.")
+                            .fontWeight(.semibold)
+                        Text("Need `codex queue`? Choose Cancel to keep the shared server.")
+                    }
+                }
+                .foregroundStyle(.primary)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.13), in: .rect(cornerRadius: 6))
+
+                HStack(spacing: 10) {
+                    Button("Disable Shared Server", action: controller.disableSharedAppServer)
+                        .buttonStyle(.borderedProminent)
+                    Button("Manual Instructions…") {
+                        copiedConfig = false
+                        showsManualInstructions = true
+                    }
+                    .popover(isPresented: $showsManualInstructions) { manualInstructions }
+                }
+                .controlSize(.large)
+            }
+
+            if let error = controller.sharedAppServerErrorMessage { setupError(error) }
+        }
+    }
+
+    private var manualInstructions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Turn off the shared server manually")
+                .font(.headline)
+            Text("Open `~/.codex/config.toml`. Under `[features]`, add or replace this line:")
+            HStack {
+                Text(CodexHooksInstaller.disableSharedAppServerLine)
+                    .monospaced()
+                    .textSelection(.enabled)
+                Spacer()
+                Button(copiedConfig ? "Copied" : "Copy Config") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    copiedConfig = pasteboard.setString(
+                        CodexHooksInstaller.disableSharedAppServerLine,
+                        forType: .string
+                    )
+                }
+            }
+            .padding(8)
+            .background(.background.secondary, in: .rect(cornerRadius: 6))
+            Text(
+                "Use the existing `[features]` table, even if it’s empty. If you use `features = { … }` or `features.name = …`, move those entries into one table. Add a new header only if `features` isn’t defined. Save, then recheck."
+            )
+            HStack {
+                Button("Close") { showsManualInstructions = false }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Recheck Setting") {
+                    showsManualInstructions = false
+                    controller.refreshSharedAppServer()
+                }
+            }
+        }
+        .frame(width: 350)
+        .padding(16)
+    }
+
+    private var recheckSetupButton: some View {
+        Button("Recheck") {
+            copiedConfig = false
+            controller.refresh()
+        }
+        .accessibilityLabel("Recheck Codex setup")
+    }
+
+    private var optionalSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Optional Settings")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Toggle("Ignore Codex permission events", isOn: $codexIgnorePermissionEvents)
+            Text("Hides both Auto Review alerts and manual approval prompts in Juggler.")
+                .font(.callout)
+        }
+    }
+
+    private func setupError(_ error: String) -> some View {
+        Text(error)
+            .foregroundStyle(.red)
+            .font(.caption)
+            .textSelection(.enabled)
+    }
+
+    private func hookRow(
+        _ number: Int, title: LocalizedStringKey, detail: LocalizedStringKey,
+        complete: Bool, button: LocalizedStringKey, action: @escaping () -> Void
+    ) -> some View {
+        numberedStep(number, complete: complete) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button(button, action: action)
+                    .disabled(!controller.sharedAppServerDisabled || controller.isBusy)
+            }
         }
     }
 }

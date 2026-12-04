@@ -296,7 +296,7 @@ struct CodexConfigTOMLTests {
 struct CodexSharedAppServerTests {
     @Test func missingKey_readsAsEnabled() throws {
         try withTempFile(contents: "[features]\nhooks = true\n") { path in
-            #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
         }
     }
 
@@ -304,8 +304,39 @@ struct CodexSharedAppServerTests {
         try withTempFile(contents: "model = \"gpt-5\"\n\n[features]\nhooks = true\n") { path in
             try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
             #expect(readFile(path) == "model = \"gpt-5\"\n\n[features]\nhooks = true\ndaemon_auto_start = false\n")
-            #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
             #expect(CodexHooksInstaller.isFeatureFlagEnabled(at: path))
+        }
+    }
+
+    @Test func disabling_insertsSettingBeforeFollowingProfile() throws {
+        let original = "[features]\nhooks = true\n\n[profiles.work]\nmodel = 'test'\n"
+        try withTempFile(contents: original) { path in
+            try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
+            #expect(readFile(path) ==
+                "[features]\nhooks = true\ndaemon_auto_start = false\n\n[profiles.work]\nmodel = 'test'\n")
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
+        }
+    }
+
+    @Test func danglingBackupLink_preservesOriginalAndLink() throws {
+        let original = "[features]\ndaemon_auto_start = true\n"
+        try withTempFile(contents: original) { path in
+            let backup = path + ".juggler-backup"
+            try FileManager.default.createSymbolicLink(atPath: backup, withDestinationPath: "missing.toml")
+            #expect(throws: CodexHooksError.backupUnavailable) {
+                try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
+            }
+            #expect(readFile(path) == original)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: backup) == "missing.toml")
+        }
+    }
+
+    @Test func existingCodexDirectory_keepsPermissionsOnFirstWrite() throws {
+        try withTempDir { dir in
+            try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: dir.path)
+            try CodexHooksInstaller.setSharedAppServerEnabled(false, at: dir.appendingPathComponent("config.toml").path)
+            #expect(try FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int == 0o750)
         }
     }
 
@@ -327,17 +358,86 @@ struct CodexSharedAppServerTests {
         try withTempFile(contents: "[features]\ndaemon_auto_start = false\n") { path in
             try CodexHooksInstaller.setSharedAppServerEnabled(true, at: path)
             #expect(readFile(path) == "[features]\ndaemon_auto_start = true\n")
-            #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
         }
     }
 
     @Test func keyOutsideFeatures_isIgnored() throws {
         try withTempFile(contents: "[profiles.x]\ndaemon_auto_start = false\n") { path in
-            #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path) == false)
             try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
             #expect(readFile(path) ==
                 "[profiles.x]\ndaemon_auto_start = false\n\n[features]\ndaemon_auto_start = false\n")
-            #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
+        }
+    }
+
+    @Test(arguments: [
+        "features = { hooks = true }\n",
+        "features.hooks = true\n",
+        "\"feat\\u0075res\".hooks = true\n",
+        "[[features]]\ndaemon_auto_start = false\n",
+        "[features.daemon_auto_start]\nvalue = false\n",
+        "[[features.hooks]]\nvalue = true\n",
+        "[features]\ndaemon_auto_start.enabled = false\n",
+        "[features]\ndaemon_auto_start = false\n[ \"features\" ]\nhooks = true\n",
+        "[features]\ndaemon_auto_start = false\n'daemon_auto_start' = true\n",
+        "[features]\ndaemon_auto_start = false\n\"daemon_auto_\\u0073tart\" = true\n",
+        "[features]\ndaemon_auto_start = \"false\"\n"
+    ])
+    func disabling_rejectsConflictingFeaturesWithoutWriting(config: String) throws {
+        try withTempFile(contents: config) { path in
+            #expect(throws: CodexHooksError.featuresUnsupported) {
+                try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
+            }
+            #expect(readFile(path) == config)
+            #expect(throws: CodexHooksError.featuresUnsupported) {
+                try CodexHooksInstaller.isSharedAppServerDisabled(at: path)
+            }
+        }
+    }
+
+    @Test(arguments: [
+        ("[ \"features\" ]", "'daemon_auto_start'"),
+        (#"["f\u0065atures"]"#, #""daemon_auto_\u0073tart""#)
+    ])
+    func disabling_updatesQuotedSettingInExistingFeaturesTable(header: String, key: String) throws {
+        try withTempFile(contents: "\(header)\n\(key) = true\nhooks = true\n") { path in
+            try CodexHooksInstaller.setSharedAppServerEnabled(false, at: path)
+            #expect(readFile(path) == "\(header)\ndaemon_auto_start = false\nhooks = true\n")
+            try #expect(CodexHooksInstaller.isSharedAppServerDisabled(at: path))
+        }
+    }
+
+    @Test func disabling_preservesConfigSymlinkAndFilePermissions() throws {
+        try withTempDir { dir in
+            let fm = FileManager.default
+            let config = dir.appendingPathComponent("config.toml").path
+            let target = dir.appendingPathComponent("dotfile.toml").path
+            let original = "[features]\nhooks = true\ndaemon_auto_start = true\n"
+            try original.write(toFile: target, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target)
+            try fm.createSymbolicLink(atPath: config, withDestinationPath: "dotfile.toml")
+
+            try CodexHooksInstaller.setSharedAppServerEnabled(false, at: config)
+
+            #expect(try fm.destinationOfSymbolicLink(atPath: config) == "dotfile.toml")
+            #expect(readFile(target) == "[features]\nhooks = true\ndaemon_auto_start = false\n")
+            #expect(try fm.attributesOfItem(atPath: target)[.posixPermissions] as? Int == 0o640)
+            #expect(readFile(config + ".juggler-backup") == original)
+        }
+    }
+
+    @Test func disabling_reportsMissingSymlinkTargetWithoutReplacingLink() throws {
+        try withTempDir { dir in
+            let fm = FileManager.default
+            let config = dir.appendingPathComponent("config.toml").path
+            try fm.createSymbolicLink(atPath: config, withDestinationPath: "absent.toml")
+
+            #expect(throws: CodexHooksError.configLinkTargetUnavailable) {
+                try CodexHooksInstaller.setSharedAppServerEnabled(false, at: config)
+            }
+            #expect(try fm.destinationOfSymbolicLink(atPath: config) == "absent.toml")
         }
     }
 
@@ -357,8 +457,8 @@ struct CodexSetupControllerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         try withTempFile(contents: "approvals_reviewer = \"auto_review\"\n") { path in
-            let controller = CodexSetupController()
-            controller.initializePermissionEventPreference(defaults: defaults, configTOMLPath: path)
+            let controller = CodexSetupController(configTOMLPath: path)
+            controller.initializePermissionEventPreference(defaults: defaults)
             #expect(defaults.bool(forKey: AppStorageKeys.codexIgnorePermissionEvents))
         }
     }
@@ -370,10 +470,267 @@ struct CodexSetupControllerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         try withTempFile(contents: "approvals_reviewer = \"auto_review\"\n") { path in
-            let controller = CodexSetupController()
-            controller.initializePermissionEventPreference(defaults: defaults, configTOMLPath: path)
+            let controller = CodexSetupController(configTOMLPath: path)
+            controller.initializePermissionEventPreference(defaults: defaults)
             #expect(defaults.object(forKey: AppStorageKeys.codexIgnorePermissionEvents) as? Bool == false)
         }
+    }
+}
+
+@Suite("CodexSetupController — separate session tracking")
+@MainActor
+struct CodexTrackingSetupTests {
+    @Test func existingDisabledConfig_completesTrackingWithoutWriting() async throws {
+        let config = "[features] # Existing settings\nhooks = true\ndaemon_auto_start = false # Keep local\n"
+        try await withReadyHooks(config: config) { controller, path, original in
+            #expect(controller.sharedAppServerDisabled)
+            #expect(controller.allComplete)
+            #expect(readFile(path) == original)
+        }
+    }
+
+    @Test func disabling_createsConfigBeforeHooksAreInstalled() throws {
+        try withTempDir { directory in
+            let parent = directory.appendingPathComponent(".codex")
+            let path = parent.appendingPathComponent("config.toml").path
+            let controller = CodexSetupController(configTOMLPath: path)
+
+            controller.disableSharedAppServer()
+            controller.disableSharedAppServer()
+
+            let attributes = try FileManager.default.attributesOfItem(atPath: parent.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o700)
+            #expect(readFile(path) == "[features]\ndaemon_auto_start = false\n")
+            #expect(controller.sharedAppServerDisabled)
+            #expect(controller.allComplete == false)
+        }
+    }
+
+    @Test func rechecking_verifiesManualEditAndDetectsReversion() async throws {
+        try await withReadyHooks(config: "[features]\nhooks = true\ndaemon_auto_start = true\n") { controller, path, original in
+            #expect(controller.allComplete == false)
+            let edited = original.replacingOccurrences(
+                of: "daemon_auto_start = true",
+                with: CodexHooksInstaller.disableSharedAppServerLine
+            )
+            try edited.write(toFile: path, atomically: true, encoding: .utf8)
+            controller.refreshSharedAppServer()
+            #expect(controller.sharedAppServerDisabled)
+            #expect(controller.allComplete)
+
+            try original.write(toFile: path, atomically: true, encoding: .utf8)
+            controller.refreshSharedAppServer()
+            #expect(controller.sharedAppServerDisabled == false)
+            #expect(controller.allComplete == false)
+        }
+    }
+
+    @Test func failedWrite_keepsTrackingIncompleteUntilRetrySucceeds() throws {
+        let malformedConfig = "[features\ndaemon_auto_start = false\n"
+        try withTempFile(contents: malformedConfig) { path in
+            let controller = CodexSetupController(configTOMLPath: path)
+
+            controller.disableSharedAppServer()
+
+            #expect(controller.sharedAppServerErrorMessage == CodexHooksError.configUnsupported.errorDescription)
+            #expect(controller.sharedAppServerDisabled == false)
+            #expect(controller.allComplete == false)
+            #expect(readFile(path) == malformedConfig)
+
+            try "[features]\nhooks = true\n".write(toFile: path, atomically: true, encoding: .utf8)
+            controller.disableSharedAppServer()
+            #expect(controller.sharedAppServerDisabled)
+            #expect(controller.sharedAppServerErrorMessage == nil)
+        }
+    }
+
+    @Test func trustRetainsFailedRegistrationReadDiagnostic() async throws {
+        let (stub, _, _) = try registeredHookStub()
+        defer { stub.remove() }
+        try wrapExecutable(stub, before: """
+        if [ ! -f "$0.checked" ]; then
+            touch "$0.checked"
+            echo "cannot read registrations" >&2
+            exit 1
+        fi
+        """)
+        let path = stub.root.appendingPathComponent("config.toml").path
+        let config = "[features]\ndaemon_auto_start = false\nhooks = true\n"
+        try config.write(toFile: path, atomically: true, encoding: .utf8)
+        let controller = CodexSetupController(client: stub.client, configTOMLPath: path)
+        controller.enableInCodex()
+        try await waitForIdle(controller)
+        #expect(controller.hooksInstalled)
+        #expect(controller.hooksErrorMessage?.contains("cannot read registrations") == true)
+        #expect(readFile(path) == config)
+    }
+
+    @Test func installFinishesVerificationAfterLeavingAndReopeningSettings() async throws {
+        let (stub, _, _) = try registeredHookStub()
+        defer { stub.remove() }
+        try wrapExecutable(stub, before: """
+        if [ "$2" = install ]; then
+            touch "$0.started"
+            for i in {1..100}; do
+                [ -f "$0.release" ] && exit 0
+                sleep 0.05
+            done
+            exit 1
+        fi
+        """)
+        let path = stub.root.appendingPathComponent("config.toml").path
+        let controller = CodexSetupController(client: stub.client, configTOMLPath: path)
+        let executable = stub.client.bundledExecutablePath
+        controller.installHooks()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !FileManager.default.fileExists(atPath: executable + ".started"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FileManager.default.fileExists(atPath: executable + ".started"))
+        controller.cancelStatusCheck()
+        controller.refresh()
+        try Data().write(to: URL(fileURLWithPath: executable + ".release"))
+        try await waitForIdle(controller)
+        #expect(controller.hooksInstalled)
+        #expect(stub.recordedArguments == [["hooks", "status", "--agent", "codex", "--json"]])
+    }
+
+    @Test func unreadableConfig_reportsErrorAndInvalidatesPriorVerification() throws {
+        try withTempFile(contents: "[features]\ndaemon_auto_start = false\n") { path in
+            let controller = CodexSetupController(configTOMLPath: path)
+            controller.refreshSharedAppServer()
+            #expect(controller.sharedAppServerDisabled)
+
+            try Data([0xFF]).write(to: URL(fileURLWithPath: path))
+            controller.refreshSharedAppServer()
+
+            #expect(controller.sharedAppServerDisabled == false)
+            #expect(controller.sharedAppServerErrorMessage?.isEmpty == false)
+        }
+    }
+
+    @Test func rechecking_reportsConfigConflictsUntilRepaired() async throws {
+        let stub = try HooklinesinkerStub.make(stdout: #"{"protocol":1,"agent":"codex","state":"missing"}"#)
+        defer { stub.remove() }
+        let configPath = stub.root.appendingPathComponent("config.toml").path
+        let controller = CodexSetupController(client: stub.client, configTOMLPath: configPath)
+        let conflictingConfig = """
+        [features]
+        daemon_auto_start = false
+        daemon_auto_start = true
+        """
+        try conflictingConfig.write(toFile: configPath, atomically: true, encoding: .utf8)
+
+        await controller.recheckSetup()
+        #expect(controller.sharedAppServerDisabled == false)
+        #expect(controller.sharedAppServerErrorMessage == CodexHooksError.featuresUnsupported.errorDescription)
+        #expect(readFile(configPath) == conflictingConfig)
+
+        try "[features]\ndaemon_auto_start = false\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        await controller.recheckSetup()
+        #expect(controller.sharedAppServerDisabled)
+        #expect(controller.sharedAppServerErrorMessage == nil)
+    }
+
+    @Test func rechecking_checksCurrentFeatureFlagAndTrustBeforeCompletion() async throws {
+        let (stub, hooksJSON, entries) = try registeredHookStub()
+        defer { stub.remove() }
+        let configPath = stub.root.appendingPathComponent("config.toml").path
+        let features = "[features]\ndaemon_auto_start = false\nhooks = true\n"
+        try features.write(toFile: configPath, atomically: true, encoding: .utf8)
+        try CodexHooksInstaller.enableInCodex(at: configPath, hooksJSONPath: hooksJSON, entries: entries)
+        let trustedConfig = readFile(configPath)
+        let controller = CodexSetupController(client: stub.client, configTOMLPath: configPath)
+
+        await controller.recheckSetup()
+        #expect(controller.allComplete)
+        #expect(readFile(configPath) == trustedConfig)
+
+        let flagDisabled = trustedConfig.replacingOccurrences(of: "hooks = true", with: "hooks = false")
+        try flagDisabled.write(toFile: configPath, atomically: true, encoding: .utf8)
+        await controller.recheckSetup()
+        #expect(controller.featureFlagEnabled == false)
+        #expect(controller.enabledInCodex)
+        #expect(controller.allComplete == false)
+
+        try features.write(toFile: configPath, atomically: true, encoding: .utf8)
+        await controller.recheckSetup()
+        #expect(controller.featureFlagEnabled)
+        #expect(controller.enabledInCodex == false)
+        #expect(controller.allComplete == false)
+        #expect(readFile(configPath) == features)
+        #expect(stub.recordedArguments == Array(repeating: ["hooks", "status", "--agent", "codex", "--json"], count: 3))
+    }
+
+    @Test func doneRequiresFreshVerificationBeforeCallingCompletion() async throws {
+        try await withReadyHooks(config: "[features]\nhooks = true\ndaemon_auto_start = false\n") { controller, path, original in
+            var completions = 0
+            let edited = original.replacingOccurrences(of: "hooks = true", with: "hooks = false")
+            try edited.write(toFile: path, atomically: true, encoding: .utf8)
+            #expect(controller.allComplete)
+
+            await controller.finishSetup { completions += 1 }
+            #expect(completions == 0)
+            #expect(controller.featureFlagEnabled == false)
+
+            try original.write(toFile: path, atomically: true, encoding: .utf8)
+            await controller.finishSetup { completions += 1 }
+            #expect(completions == 1)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func unchangedSharedServer_blocksCompletionWithReadyHooks(explicitlyEnabled: Bool) async throws {
+        let config = "[features]\nhooks = true\n" + (explicitlyEnabled ? "daemon_auto_start = true\n" : "")
+        try await withReadyHooks(config: config) { controller, path, original in
+            #expect(controller.allComplete == false)
+            #expect(readFile(path) == original)
+        }
+    }
+
+    private func registeredHookStub() throws -> (HooklinesinkerStub, String, [HooklinesinkerHookEntry]) {
+        let path = "/test/.codex/hooks.json"
+        let entries = codexEntries(events: ["Stop"], binary: "/test/hooklinesinker")
+        let stdout = """
+        {"protocol":1,"agent":"codex","state":"installed","path":"\(path)",\
+        "entries":[{"event":"Stop","groupIndex":0,"command":"\(entries[0].command)"}]}
+        """
+        return try (HooklinesinkerStub.make(stdout: stdout), path, entries)
+    }
+
+    private func wrapExecutable(_ stub: HooklinesinkerStub, before: String) throws {
+        let path = stub.client.bundledExecutablePath
+        try FileManager.default.moveItem(atPath: path, toPath: path + ".original")
+        let script = """
+        #!/bin/bash
+        \(before)
+        exec "$0.original" "$@"
+        """
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+    }
+
+    private func waitForIdle(_ controller: CodexSetupController) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while controller.isBusy, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(controller.isBusy == false)
+    }
+
+    private func withReadyHooks(
+        config: String, _ body: (CodexSetupController, String, String) async throws -> Void
+    ) async throws {
+        let (stub, hooksJSON, entries) = try registeredHookStub()
+        defer { stub.remove() }
+        let path = stub.root.appendingPathComponent("config.toml").path
+        try config.write(toFile: path, atomically: true, encoding: .utf8)
+        try CodexHooksInstaller.enableInCodex(at: path, hooksJSONPath: hooksJSON, entries: entries)
+        let original = readFile(path)
+        let controller = CodexSetupController(client: stub.client, configTOMLPath: path)
+        await controller.recheckSetup()
+        #expect(controller.hooksInstalled && controller.featureFlagEnabled && controller.enabledInCodex)
+        try await body(controller, path, original)
     }
 }
 
@@ -946,7 +1303,6 @@ struct CodexSessionEndTimeoutTests {
 
 @Suite("CodexHooksError")
 struct CodexHooksErrorTests {
-    // The error messages surface verbatim to the user via CodexSetupController.errorMessage.
     @Test func errorDescriptionsAreActionable() {
         let notRegistered = CodexHooksError.hooksNotRegistered("/p/hooks.json").errorDescription
         #expect(notRegistered?.contains("Install Hooks") == true)

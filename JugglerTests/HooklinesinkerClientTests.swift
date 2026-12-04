@@ -140,6 +140,38 @@ struct HooklinesinkerClientTests {
         #expect(await drifted.client.isInstalled(agent: .pi) == false)
     }
 
+    @Test(arguments: [false, true])
+    func stalledStatusProcessIsReaped(cancel: Bool) async throws {
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+        let executable = stub.client.bundledExecutablePath
+        try "#!/bin/sh\necho $$ > \"$0.pid\"\nexec /bin/sleep 120\n".write(
+            toFile: executable,
+            atomically: false,
+            encoding: .utf8
+        )
+        let client = HooklinesinkerClient(bundledExecutablePath: executable, dataRoot: stub.client.dataRoot,
+                                          statusTimeout: cancel ? .seconds(30) : .seconds(1))
+        let request = Task { try await client.hookStatus(agent: .codex) }
+        let marker = executable + ".pid"
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: marker), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pid =
+            try #require(Int32(String(contentsOfFile: marker, encoding: .utf8)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)))
+        if cancel { request.cancel() }
+        switch await request.result {
+        case .success:
+            Issue.record("A stalled status check unexpectedly succeeded")
+        case let .failure(error):
+            #expect(error.localizedDescription
+                .contains(cancel ? CancellationError().localizedDescription : "Timed out"))
+        }
+        #expect(kill(pid, 0) == -1 && errno == ESRCH)
+    }
+
     @Test func hookStatusSurfacesACommandFailure() async throws {
         let stub = try HooklinesinkerStub.make(stderr: "boom", status: 1)
         defer { stub.remove() }
