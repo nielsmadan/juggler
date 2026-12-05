@@ -256,7 +256,7 @@ now plausible where it was previously impossible. Upstream tracking:
 - **A `readabilityHandler` at EOF spins forever.** Once the write end closes, the kernel reports the
   fd readable-at-EOF indefinitely and the handler re-fires in a tight loop, pinning a core per dead
   child. It must remove itself on an empty read. Guarded by the idle-CPU harness
-  ([`docs/perf/idle-cpu.md`](../perf/idle-cpu.md)).
+  ([`docs/tests/idle-cpu/`](../tests/idle-cpu/README.md)).
 - **tmux caches the terminal's env var.** A tmux session keeps whatever `$ITERM_SESSION_ID` /
   `$WEZTERM_PANE` it was created with, so the id goes stale when the session is re-attached
   elsewhere. tmux configs need `update-environment` entries for these vars.

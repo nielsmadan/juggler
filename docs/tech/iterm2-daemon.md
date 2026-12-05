@@ -22,7 +22,7 @@ Starting a new Python process for each command takes ~1000ms. A persistent daemo
 
 ## Socket Protocol
 
-**Socket path:** `~/Library/Application Support/Juggler/iterm2_daemon.sock`
+**Socket path:** `~/Library/Application Support/Juggler/iterm2_daemon.sock`, or `iterm2_daemon_<port>.sock` for an instance launched with a [hook port override](hook-server.md#port-override-and-test-instances).
 
 Communication is newline-delimited JSON.
 

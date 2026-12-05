@@ -11,6 +11,23 @@ The HookServer is an HTTP server running on `localhost:7483` that receives state
 - Parses incoming JSON payloads
 - Updates SessionManager with new state
 
+## Port override and test instances
+
+`TestInstanceConfig` (`Models/TestInstanceConfig.swift`) reads an optional `hookPort` default,
+usually passed as the `-hookPort <n>` launch argument. A valid port moves three things together:
+the HookServer listener, the sink URL Juggler registers with hooklinesinker, and the iTerm2
+daemon socket, which becomes `iterm2_daemon_<port>.sock`. Without the override they are 7483 and
+`iterm2_daemon.sock`.
+
+Debug builds launched with `-performanceTesting` skip the single-instance check in
+`JugglerApp.swift`, so a test instance can run next to the user's Juggler. The
+[idle-CPU test](../tests/idle-cpu/README.md) uses both arguments.
+
+The override does not isolate the hooklinesinker registration. The test instance re-registers
+the shared `juggler` consumer, and hooklinesinker replaces the registration with that name. As a
+result, hook events go to the test port until the normal instance registers again at its next
+launch.
+
 ## Unified API
 
 All hooks use a single endpoint with a unified payload format:

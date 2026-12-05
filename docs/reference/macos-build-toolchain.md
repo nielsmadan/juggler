@@ -178,7 +178,7 @@ current one is the only reliable fix, and it has to run before each launch durin
 closes, the kernel reports the descriptor readable-at-EOF indefinitely and GCD re-invokes the
 handler in a tight loop, pinning a CPU core per dead child process. The handler must remove itself
 on an empty read. This is regression-tested and guarded by the idle-CPU harness
-([`docs/perf/idle-cpu.md`](../perf/idle-cpu.md)).
+([`docs/tests/idle-cpu/`](../tests/idle-cpu/README.md)).
 
 **Verified — SwiftUI creates and shows a window as a side effect of activation.** During
 notification handling this happens *before* the app's own handling flag is set, because

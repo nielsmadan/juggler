@@ -51,6 +51,10 @@ Juggler solves the "context switching" problem when running multiple Claude Code
   - [OpenCode Plugin](tech/opencode-plugin.md) - OpenCode plugin integration
   - [Codex Hooks](tech/codex-hooks.md) - Codex hook integration and trust mechanism
   - [Pi Extension](tech/pi-extension.md) - Pi TypeScript extension integration
+  - [Antigravity Hooks](tech/antigravity-hooks.md) - Antigravity CLI shell-hook integration
+  - [macOS Permissions](tech/permissions.md) - Which system permissions Juggler requires and why
+  - [Releasing](tech/release.md) - Cutting a release with `curtains`
+  - [Homebrew Distribution](tech/homebrew.md) - The tap and cask
 
 ### External Reference (how the things we build against behave)
 
@@ -64,4 +68,5 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 - [First-run onboarding](tests/onboarding-vm/README.md) - Open the wizard in a disposable Tart clone
 - [Clean Juggler and hooklinesinker integration](tests/juggler-hooklinesinker-clean-install/README.md) - Disposable macOS VM procedure and dated compatibility runs
 - [Session row layout and hidden sessions](tests/session-row-layout/README.md) - Disposable VM layout, disposition and navigation matrix
+- [Idle CPU](tests/idle-cpu/README.md) - End-to-end idle-CPU guard (also in CI) and its recorded readings
 

@@ -42,8 +42,7 @@ Juggler is a SwiftUI menu bar app that tracks Claude Code, OpenCode, Codex, Pi, 
 
 ## Components
 
-Source is under `juggler/`, grouped by role. `ls` a folder for the full list; the
-authoritative annotated map is the tree in [AGENTS.md](../../AGENTS.md). This section is
+Source is under `Juggler/`, grouped by role. `ls` a folder for the full list; this section is
 orientation and entry points, not a per-file inventory (that would drift):
 
 - **`Models/`**: data and pure logic. Entry points: `Session` + `SessionState` (state enum:
