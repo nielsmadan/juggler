@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/nielsmadan/ShortcutKit",
       "state" : {
-        "revision" : "e5e360e3cef6e1016f477983226c445d108d2643",
-        "version" : "0.8.0"
+        "revision" : "88530f354cb7c7ea1dc71e962ea7bd5a3e109e7d",
+        "version" : "0.9.0"
       }
     },
     {
