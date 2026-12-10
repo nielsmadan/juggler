@@ -65,7 +65,7 @@ struct HooklinesinkerHookStatus: Sendable {
     let entries: [HooklinesinkerHookEntry]
 }
 
-struct HooklinesinkerSessions: Sendable {
+nonisolated struct HooklinesinkerSessions: Sendable {
     let statuses: [HooklinesinkerStatus]
     /// Records the CLI returned that this build could not read (wrong protocol or unknown shape).
     let skippedRecordCount: Int

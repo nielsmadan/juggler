@@ -101,7 +101,7 @@ private struct StatsTab: View {
 
 /// Trapezoid: full rectangle minus a triangular notch cut out of the top-left
 /// corner, producing a diagonal left edge.
-private struct TabShape: Shape {
+private nonisolated struct TabShape: Shape {
     let cut: CGFloat
 
     func path(in rect: CGRect) -> Path {
@@ -117,7 +117,7 @@ private struct TabShape: Shape {
 
 /// Bottom and right edges are omitted so the tab reads as a shelf resting on the row's
 /// bottom edge rather than a fully enclosing frame.
-private struct TabBorderShape: Shape {
+private nonisolated struct TabBorderShape: Shape {
     let cut: CGFloat
 
     func path(in rect: CGRect) -> Path {
