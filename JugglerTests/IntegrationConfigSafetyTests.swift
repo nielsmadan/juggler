@@ -10,7 +10,7 @@ struct IntegrationConfigSafetyTests {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("juggler/Resources")
+            .appendingPathComponent("JugglerLauncher/Resources")
     }
 
     @Test @MainActor func codexCleanupPreservesLaterChangesAndUnrelatedTrust() throws {

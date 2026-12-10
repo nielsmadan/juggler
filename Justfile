@@ -80,7 +80,7 @@ build-strict xcconfig="": stage-hooklinesinker
     set -euo pipefail
     xcodebuild -scheme {{scheme}} -configuration Debug -derivedDataPath {{build_dir}} \
         {{ if xcconfig != "" { "-xcconfig " + xcconfig } else { "" } }} build 2>&1 | tee /tmp/build-output.log
-    ! grep -qE "warning:.*Juggler/" /tmp/build-output.log
+    ! grep -qE "/Juggler(Launcher)?/[^ ]*:[0-9]+:[0-9]+: warning:" /tmp/build-output.log
 
 # Format check, lint, strict build and tests. The pre-push gate.
 check xcconfig="":
@@ -92,7 +92,7 @@ check xcconfig="":
     @just test {{xcconfig}}
     @just check-unused {{xcconfig}}
 
-# Unit tests run in a Juggler host process.
+# Unit tests run without a host app, so they never launch Juggler.
 test xcconfig="": stage-hooklinesinker
     @xcodebuild -scheme {{scheme}} -configuration Debug -derivedDataPath {{build_dir}} \
         {{ if xcconfig != "" { "-xcconfig " + xcconfig } else { "" } }} -enableCodeCoverage YES \
@@ -115,7 +115,7 @@ coverage xcconfig="": stage-hooklinesinker
         {{ if xcconfig != "" { "-xcconfig " + xcconfig } else { "" } }} -enableCodeCoverage YES \
         -parallel-testing-enabled NO -resultBundlePath {{xcresult}} -only-testing:JugglerTests \
         -skip-testing:JugglerTests/SessionInteractionSpecifications test
-    @xcrun xccov view --report --only-targets {{xcresult}} | grep -E "^--|Juggler\.app"
+    @xcrun xccov view --report --only-targets {{xcresult}} | grep -E "^--|libJuggler\.a"
 
 # Performance / resource-hygiene guards (idle-CPU & leak regressions). Deterministic
 # but timing-sensitive, so kept out of the fast loop — intended for a weekly schedule.
@@ -192,7 +192,7 @@ reset-permissions:
 
 reset-integration:
     @echo "Resetting Juggler integrations..."
-    @bash juggler/Resources/hooks/uninstall.sh
+    @bash JugglerLauncher/Resources/hooks/uninstall.sh
     @echo "Done. Integration configs removed."
 
 reset-all: reset-data reset-permissions reset-integration

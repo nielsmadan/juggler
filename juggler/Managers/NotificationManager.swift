@@ -42,7 +42,6 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         activator = .shared
         sendRequest = Self.deliver
         super.init()
-        UNUserNotificationCenter.current().delegate = self
     }
 
     init(sessionManager: SessionManager, activator: SessionActivator, sendRequest: @escaping RequestSender) {
@@ -71,6 +70,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func endClickHandoff(_ handoff: ClickHandoff) {
         guard clickHandoff == handoff else { return }
         clickHandoff = nil
+    }
+
+    func start() {
+        UNUserNotificationCenter.current().delegate = self
     }
 
     func requestPermission() {

@@ -84,8 +84,8 @@ share `docs/tech/hooks.md`.
 
 ### Verify
 
-`just build ci.xcconfig`, `build-for-testing`, `just lint`, `just format`; the user runs
-`just test` (sandboxed sessions cannot). Do **not** run `just run`. Do **not** commit unless
+`just build ci.xcconfig`, `just test ci.xcconfig`, `just lint`, `just format`. Do **not** run
+`just run`. Do **not** commit unless
 the user says to — they control git.
 
 ## Path B: agent not yet in hooklinesinker

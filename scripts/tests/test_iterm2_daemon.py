@@ -15,9 +15,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "juggler/Resources/iterm2_daemon.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "JugglerLauncher/Resources/iterm2_daemon.py"
 SPEC = importlib.util.spec_from_file_location("juggler_iterm2_daemon", SCRIPT)
 DAEMON = importlib.util.module_from_spec(SPEC)
+sys.dont_write_bytecode = True
 with patch.dict(sys.modules, {"iterm2": types.ModuleType("iterm2")}):
     SPEC.loader.exec_module(DAEMON)
 
@@ -99,7 +100,7 @@ asyncio.run(module.main(None))
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig):
                 child = subprocess.Popen(
-                    [sys.executable, "-u", "-c", runner, str(SCRIPT), str(self.path)],
+                    [sys.executable, "-B", "-u", "-c", runner, str(SCRIPT), str(self.path)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
                 try:

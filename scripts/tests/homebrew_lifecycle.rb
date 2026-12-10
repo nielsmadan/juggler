@@ -38,8 +38,8 @@ source = template.gsub("@VERSION@", "1.7.3").gsub("@SHA256@", "a" * 64)
     resources = app/"Contents/Resources"
     resources.mkpath
     %w[uninstall.sh integration_cleanup.py codex_config_cleanup.py].each do |name|
-      origin = repo/"juggler/Resources"/name
-      origin = repo/"juggler/Resources/hooks"/name if name == "uninstall.sh"
+      origin = repo/"JugglerLauncher/Resources"/name
+      origin = repo/"JugglerLauncher/Resources/hooks"/name if name == "uninstall.sh"
       FileUtils.cp(origin, resources/name)
     end
     cask.staged_path.mkpath

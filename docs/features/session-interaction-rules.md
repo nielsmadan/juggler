@@ -91,8 +91,8 @@ The dedicated recipe stages the pinned hooklinesinker helper before building:
 timeout 900 just test-interactions
 ```
 
-This hosted test command launches the test host. Run it from a normal terminal;
-building with `build-for-testing` only establishes that the tests compile.
+Like `just test`, it runs hostless and never launches Juggler. Inside the nono sandbox,
+pass `ci.xcconfig`: `just test-interactions ci.xcconfig`.
 
 Cycling tests call the real session manager and activator directly; they do not
 exercise Carbon key dispatch, the private hotkey presentation selector, or real

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 
-RESOURCES = Path(__file__).resolve().parents[2] / "juggler/Resources"
+RESOURCES = Path(__file__).resolve().parents[2] / "JugglerLauncher/Resources"
 SPEC = importlib.util.spec_from_file_location("codex_config_cleanup", RESOURCES / "codex_config_cleanup.py")
 codex_config_cleanup = importlib.util.module_from_spec(SPEC)
 sys.dont_write_bytecode = True

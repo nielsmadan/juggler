@@ -24,7 +24,7 @@ Requirements: curtains 2.4 or later, Python 3, Git 2.45+ with repository push ac
 tools used by `just check`. History must be complete, and every `vMAJOR.MINOR.PATCH` tag must exist
 both locally and on origin and point to the same commit. Curtains never fetches: the fetched
 `origin/main` must be an ancestor of `HEAD`. The preview counts existing local commits that will be
-pushed. The check includes Xcode tests and can launch the test host app.
+pushed. The check includes Xcode tests, which run hostless and never launch Juggler.
 
 Before confirmation, checks fetch and verify the published Hooklinesinker artifact, then run
 `just check`. A missing or draft Hooklinesinker release stops the command before any version

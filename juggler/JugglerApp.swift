@@ -7,16 +7,11 @@
 
 import SwiftUI
 
-private var isUnitTestHost: Bool {
-    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-}
-
 private func allowsDuplicateTestInstance() -> Bool {
-    if isUnitTestHost { return true }
     #if DEBUG
-        return ProcessInfo.processInfo.arguments.contains("-performanceTesting")
+        ProcessInfo.processInfo.arguments.contains("-performanceTesting")
     #else
-        return false
+        false
     #endif
 }
 
@@ -55,8 +50,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
+public enum JugglerEntryPoint {
+    public static func run() {
+        JugglerApp.main()
+    }
+}
+
 struct JugglerApp: App {
+    // periphery:ignore
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var sessionManager = SessionManager.shared
 
@@ -111,10 +112,9 @@ struct JugglerApp: App {
             AppStorageKeys.statsBarColorBlue: 0.0
         ])
 
-        guard !isUnitTestHost else { return }
-
         guard AppDelegate.duplicateInstance == nil else { return }
 
+        NotificationManager.shared.start()
         NotificationManager.shared.requestPermission()
 
         Task {

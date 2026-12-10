@@ -12,7 +12,7 @@ struct AntigravityNotifyScriptTests {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // JugglerTests/
             .deletingLastPathComponent() // repo root
-            .appendingPathComponent("juggler/Resources/antigravity-hooks/antigravity-notify.sh")
+            .appendingPathComponent("JugglerLauncher/Resources/antigravity-hooks/antigravity-notify.sh")
             .path
     }
 

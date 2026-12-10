@@ -4,9 +4,12 @@ Juggler is a SwiftUI menu bar app (macOS 15+) that tracks coding-agent sessions 
 OpenCode, Codex, Pi, Antigravity and others) via hooks and provides global hotkeys to navigate
 between them.
 
-App source is in `Juggler/`, unit tests in `JugglerTests/`, build output in `build/` (never
-committed). The Xcode project uses `PBXFileSystemSynchronizedRootGroup`: files added under
-`Juggler/` are auto-discovered, so adding a file needs no `project.pbxproj` edit.
+`Juggler/` holds all Swift source and builds into the `JugglerCore` static library (module
+`Juggler`, `libJuggler.a`; `.swift` files only, enforced by `BundleResourcesTests`).
+`JugglerLauncher/` is the app target (`main.swift`, `Info.plist`, entitlements, `Assets.xcassets/`,
+`Resources/`). Unit tests are in `JugglerTests/`, build output in `build/` (never committed). The
+Xcode project uses `PBXFileSystemSynchronizedRootGroup`: files added under `Juggler/` or
+`JugglerLauncher/` are auto-discovered, so adding a file needs no `project.pbxproj` edit.
 
 ## Build, Test, and Development Commands
 
@@ -103,6 +106,12 @@ behavior under test. Run `just test` before pushing. `JugglerTests` must run wit
 process-global state (`UserDefaults.standard`, `SessionManager.shared`,
 `TerminalBridgeRegistry.shared`), and Swift Testing's `.serialized` only serializes within one
 process — it can't stop interference between xcodebuild's parallel runner processes.
+
+`JugglerTests` is hostless: it links `libJuggler.a` and never launches Juggler, so `just test` is
+safe while the user's Juggler runs. Inside the nono sandbox code signing is unavailable, so pass
+`ci.xcconfig` to the build and test recipes (`just test ci.xcconfig`). In tests `Bundle.main` is
+the xctest tool, not Juggler.app, and `JugglerApp.init` never runs: tests get none of its
+registered defaults and set every `UserDefaults` key they rely on.
 
 Always ask the user for explicit approval before running any test that launches Juggler,
 including `just test-idle-cpu` ([docs/tests/idle-cpu/](docs/tests/idle-cpu/README.md)) and any
