@@ -732,17 +732,16 @@ final class SessionManager {
         switch position {
         case .topOfIdle:
             0
-        case .topOfIdleBelowPermission:
-            sessions.indices.first(where: { $0 != index && sessions[$0].state == .idle })
-                ?? targetIndex(for: .bottomOfIdle, in: sessions, excluding: index)
-        case .bottomOfPermission:
-            sessions.firstIndex(where: { $0.state == .idle })
-                ?? targetIndex(for: .bottomOfIdle, in: sessions, excluding: index)
+        case .topOfIdleBelowPermission, .bottomOfPermission:
+            sessions.indices.last(where: { $0 != index && sessions[$0].state == .permission })
+                .map { $0 + 1 } ?? 0
         case .bottomOfIdle:
-            sessions.firstIndex(where: { $0.state == .working || $0.state == .compacting })
-                ?? targetIndex(for: .bottomOfBusy, in: sessions, excluding: index)
+            sessions.indices.last(where: { $0 != index && sessions[$0].state.isIncludedInCycle })
+                .map { $0 + 1 } ?? 0
         case .bottomOfBusy:
-            sessions.firstIndex(where: { $0.state == .backburner }) ?? sessions.count
+            sessions.indices.last(where: {
+                $0 != index && (sessions[$0].state == .working || sessions[$0].state == .compacting)
+            }).map { $0 + 1 } ?? targetIndex(for: .bottomOfIdle, in: sessions, excluding: index)
         case .bottomOfBackburner:
             sessions.count
         case let .bottomOfPrioritized(band):
@@ -814,9 +813,9 @@ final class SessionManager {
     private func positionForNewSession(_ state: SessionState) -> QueuePosition {
         switch state {
         case .permission:
-            queueOrderMode == .prio ? .topOfIdle : .bottomOfPermission
+            queueOrderMode == .prio ? .topOfIdle : (separatesPermissionBand ? .bottomOfPermission : .bottomOfIdle)
         case .idle:
-            queueOrderMode == .prio ? .topOfIdleBelowPermission : .bottomOfIdle
+            queueOrderMode == .prio ? (separatesPermissionBand ? .topOfIdleBelowPermission : .topOfIdle) : .bottomOfIdle
         case .working, .compacting:
             .bottomOfBusy
         case .backburner:
@@ -824,13 +823,11 @@ final class SessionManager {
         }
     }
 
-    private func reorderNewSessionIfNeeded() {
-        let index = sessions.count - 1
-        if let position = prioritizedPosition(for: sessions[index]) {
-            moveSession(at: index, to: position)
-        } else if separatesPermissionBand {
-            moveSession(at: index, to: positionForNewSession(sessions[index].state))
-        }
+    private func reorderNewSessionIfNeeded(sessionID: String) {
+        guard queueOrderMode.reordersQueue,
+              let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let position = prioritizedPosition(for: sessions[index]) ?? positionForNewSession(sessions[index].state)
+        moveSession(at: index, to: position)
     }
 
     var cyclableSessions: [Session] {
@@ -1465,7 +1462,7 @@ final class SessionManager {
             }
 
             logInfo(.session, "New session added: \(session.displayName)")
-            reorderNewSessionIfNeeded()
+            reorderNewSessionIfNeeded(sessionID: session.id)
             return true
         }
     }
