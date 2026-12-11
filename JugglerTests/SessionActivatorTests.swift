@@ -40,9 +40,15 @@ actor SessionActivatorMockBridge: TerminalBridge {
         case .fails:
             throw SessionActivatorMockError.failed
         case .suspends:
-            await withCheckedContinuation { continuation in
-                activationContinuations[sessionID] = continuation
+            await withTaskCancellationHandler {
+                guard !Task.isCancelled else { return }
+                await withCheckedContinuation { continuation in
+                    activationContinuations[sessionID] = continuation
+                }
+            } onCancel: {
+                Task { await self.completeActivation(sessionID) }
             }
+            try Task.checkCancellation()
         }
     }
 

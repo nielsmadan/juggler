@@ -215,8 +215,18 @@ and keyboard shortcuts for rename, notes and Hide/Unhide, plus keyboard shortcut
 The popover's **Remove** is separate stale-binding suppression: it removes a row until new activity, including
 across restart. It does not set the conversation's durable Hide choice. See [hydration](../tech/hooks.md#hydration-at-launch).
 
-Selection changes reveal the selected row. A reveal requested while that row is absent during a section animation
-waits until the row reappears.
+### Scrolling
+
+Keyboard navigation reveals the selected row. Global cycle shortcuts, including Cycle Back undo, reveal the row
+after the terminal switch succeeds, even when the monitor isn't the active window. Focusing a tracked pane in
+iTerm2 or Kitty also reveals its row if listed. WezTerm doesn't report manual pane focus.
+
+These reveals scroll only as far as needed, leave an already visible row alone, and respect Reduce Motion.
+If the target is moving between sections, the reveal waits for it to arrive. Grouped headings scroll with their
+rows so a heading doesn't cover the revealed row.
+
+In Fair and Prio, if you're at the top and not scrolling, a new head stays in view. If you've scrolled down,
+a queue change won't pull you back to the top. An explicit row reveal takes priority over keeping the head visible.
 
 ## Window Behavior
 

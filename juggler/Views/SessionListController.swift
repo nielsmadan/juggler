@@ -173,12 +173,12 @@ final class SessionListController {
     /// `syncColor: false` sets selection without touching the global cycling
     /// `activeColorIndex` — used on popover open so a passive open doesn't retint
     /// the main monitor / beacon / terminal-tab highlight.
-    func setSelection(toSessionID id: String, syncColor: Bool = true) {
+    func setSelection(toSessionID id: String, syncColor: Bool = true, sessionManager: SessionManager = .shared) {
         let previousID = selectedSessionID
-        let activationInFlight = SessionManager.shared.activationTarget != nil
+        let activationInFlight = sessionManager.activationTarget != nil
         var resetColor = false
         if syncColor, selectedSessionID != id, !activationInFlight {
-            SessionManager.shared.syncColorIndex(toSessionID: id)
+            sessionManager.syncColorIndex(toSessionID: id)
             resetColor = true
         }
         selectedSessionID = id
@@ -186,7 +186,7 @@ final class SessionListController {
             .navigation,
             "setSelection(toSessionID: \(id)): \(previousID ?? "nil") → \(id) "
                 + "(resetColor=\(resetColor), activationInFlight=\(activationInFlight), "
-                + "colorIndex=\(SessionManager.shared.activeColorIndex))"
+                + "colorIndex=\(sessionManager.activeColorIndex))"
         )
     }
 

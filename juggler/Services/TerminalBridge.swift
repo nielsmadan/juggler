@@ -48,8 +48,9 @@ struct TerminalSessionInfo: Sendable {
     let isActive: Bool
 }
 
-enum ActivationTrigger {
+enum ActivationTrigger: Equatable {
     case hotkey
+    case cycleHotkey
     case guiSelect
     case notification
 }
@@ -134,7 +135,7 @@ enum TerminalActivation {
 
     private static func shouldHighlight(for trigger: ActivationTrigger) -> Bool {
         switch trigger {
-        case .hotkey: UserDefaults.standard.bool(forKey: AppStorageKeys.highlightOnHotkey)
+        case .hotkey, .cycleHotkey: UserDefaults.standard.bool(forKey: AppStorageKeys.highlightOnHotkey)
         case .guiSelect: UserDefaults.standard.bool(forKey: AppStorageKeys.highlightOnGuiSelect)
         case .notification: UserDefaults.standard.bool(forKey: AppStorageKeys.highlightOnNotification)
         }

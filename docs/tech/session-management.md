@@ -268,6 +268,14 @@ target a listed hidden row; cycle and automatic policies require `isCycleEligibl
 skips terminal targets confirmed gone until a live candidate activates or none remain. Global Backburner and
 Send to Back no-op for a focused hidden row.
 
+The Monitor follows global forward/back/undo via the successful `SessionActivator` result, not the tentative
+focus used for choosing the next cycle target. Accepted pane-focus events from the foreground terminal can
+also request a reveal; app activation alone only synchronizes selection. Each request carries the row and
+conversation identity and a unique occurrence, so revisiting the same row can reveal it again. The Monitor
+checks that the row is still listed before scrolling, coalesces requests one frame out, and waits for a row
+moving down between sections to reach its destination. In Fair and Prio, it also follows a changed head
+from the top of the viewport when no scroll is active. A row reveal supersedes a pending top correction.
+
 Auto Next/Auto Restart requests capture the source conversation, row generation and focus-context generation;
 the destination also carries its generation to the final bridge check. Hide, identity replacement, source state
 or focus changes permanently invalidate stale requests, even if the row is later unhidden or returns to its old

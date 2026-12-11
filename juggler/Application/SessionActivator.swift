@@ -101,7 +101,7 @@ final class SessionActivator {
         defer { finishActivationTurn() }
 
         let attempt = await performActivation(session: session, trigger: trigger, policy: policy)
-        present(attempt.outcome, using: presentation)
+        complete(attempt.outcome, trigger: trigger, presentation: presentation)
         return attempt.outcome
     }
 
@@ -125,7 +125,7 @@ final class SessionActivator {
             if automaticRequest != nil, attempt.invalidated { return .unavailable }
             switch attempt.outcome {
             case .activated, .failed:
-                present(attempt.outcome, using: presentation)
+                complete(attempt.outcome, trigger: trigger, presentation: presentation)
                 return attempt.outcome
             case .unavailable:
                 continue
@@ -183,7 +183,7 @@ final class SessionActivator {
                     if case let .automatic(request) = policy {
                         self.sessionManager.prepareAutomaticActivation(request, target: current)
                     }
-                    token = self.sessionManager.beginActivation(targetSessionID: current.id)
+                    token = self.sessionManager.beginActivation(targetSessionID: current.id, trigger: trigger)
                     return current
                 }
             )
@@ -198,6 +198,17 @@ final class SessionActivator {
         } catch {
             return (.failed(error), false)
         }
+    }
+
+    private func complete(
+        _ outcome: SessionActivationOutcome,
+        trigger: ActivationTrigger,
+        presentation: SessionActivationPresentation
+    ) {
+        if trigger == .cycleHotkey, case let .activated(session) = outcome {
+            sessionManager.revealCycledSessionInMonitor(session)
+        }
+        present(outcome, using: presentation)
     }
 
     private func present(

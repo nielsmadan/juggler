@@ -42,6 +42,12 @@ final class SessionManager {
         return sessions.filter { showsHidden || !$0.isHidden || $0.id == revealedID }
     }
 
+    func listedSession(id: String) -> Session? {
+        guard let session = sessions.first(where: { $0.id == id }),
+              showsHiddenSessions || !session.isHidden || revealedHiddenSessionID == id else { return nil }
+        return session
+    }
+
     var revealedHiddenSessionID: String? {
         guard let liveFocus, liveFocus.generation == focusGeneration else { return nil }
         let focused = sessions.filter(isFocused)
@@ -91,7 +97,7 @@ final class SessionManager {
     }
 
     func testSetFocusedSessionID(_ id: String?) {
-        focusedSessionID = id
+        setFocusedSession(id)
     }
 
     func testSetLastActiveSessionID(_ id: String?) {
@@ -129,9 +135,17 @@ final class SessionManager {
         }
     }
 
+    private(set) var isFocusFromCycle = false
+
+    private func setFocusedSession(_ id: String?, fromCycle: Bool = false) {
+        isFocusFromCycle = fromCycle
+        focusedSessionID = id
+    }
+
     var isTerminalAppActive = false {
         didSet {
             guard isTerminalAppActive != oldValue else { return }
+            if !isTerminalAppActive, monitorReveal?.source == .terminalFocus { monitorReveal = nil }
             let preservesFocusCommit = isTerminalAppActive && activationToken != nil
                 && activationFocusContextToken == automationContextToken
             automationContextToken = UUID()
@@ -260,7 +274,7 @@ final class SessionManager {
                       && $0.automationToken == target.automationToken
               }) else { return }
         lastActiveSessionID = nil
-        focusedSessionID = target.id
+        setFocusedSession(target.id)
     }
 
     /// Check whether a terminal app is currently the frontmost application (live check, no caching).
@@ -284,16 +298,50 @@ final class SessionManager {
         isSessionFocused && listedSessions.contains(where: isFocused)
     }
 
+    struct MonitorReveal: Equatable {
+        enum Source {
+            case cycle
+            case terminalFocus
+        }
+
+        let id = UUID()
+        let sessionID: String
+        let identity: AgentSessionIdentity
+        let source: Source
+    }
+
+    private(set) var monitorReveal: MonitorReveal?
+
+    func revealCycledSessionInMonitor(_ session: Session) {
+        monitorReveal = makeMonitorReveal(for: session, source: .cycle)
+    }
+
+    private func makeMonitorReveal(for session: Session, source: MonitorReveal.Source) -> MonitorReveal? {
+        guard listedSession(id: session.id)?.agentSessionIdentity == session.agentSessionIdentity else { return nil }
+        return MonitorReveal(sessionID: session.id, identity: session.agentSessionIdentity, source: source)
+    }
+
+    func session(for reveal: MonitorReveal) -> Session? {
+        guard monitorReveal == reveal, let session = listedSession(id: reveal.sessionID),
+              session.agentSessionIdentity == reveal.identity else { return nil }
+        if reveal.source == .terminalFocus {
+            guard isFocused(session), frontmostTerminalTypeProvider() == session.terminalType else { return nil }
+        }
+        return session
+    }
+
     var focusedTrackedSession: Session? {
-        guard isTerminalAppActive,
-              let focusedSessionID,
-              let frontmostTerminalType = frontmostTerminalTypeProvider()
-        else { return nil }
-        let matches = sessions.filter { $0.terminalType == frontmostTerminalType && isFocused($0) }
+        guard isTerminalAppActive, focusedSessionID != nil,
+              let frontmostTerminalType = frontmostTerminalTypeProvider() else { return nil }
+        return focusedTrackedSession(in: frontmostTerminalType)
+    }
+
+    private func focusedTrackedSession(in terminalType: TerminalType) -> Session? {
+        let matches = sessions.filter { $0.terminalType == terminalType && isFocused($0) }
         guard matches.count == 1, let match = matches.first else { return nil }
         if let liveHostPaneID = match.liveHostPaneID {
             let liveMatches = sessions.filter {
-                $0.terminalType == frontmostTerminalType && $0.liveHostPaneID == liveHostPaneID
+                $0.terminalType == terminalType && $0.liveHostPaneID == liveHostPaneID
             }
             guard liveMatches.count == 1 else { return nil }
         }
@@ -322,6 +370,7 @@ final class SessionManager {
 
     struct ActivationToken: Equatable {
         fileprivate let id = UUID()
+        fileprivate let trigger: ActivationTrigger
     }
 
     private(set) var activeColorIndex: Int = 0
@@ -849,8 +898,8 @@ final class SessionManager {
 
     @MainActor
     @discardableResult
-    func beginActivation(targetSessionID: String) -> ActivationToken {
-        let token = ActivationToken()
+    func beginActivation(targetSessionID: String, trigger: ActivationTrigger = .hotkey) -> ActivationToken {
+        let token = ActivationToken(trigger: trigger)
         activationTarget = targetSessionID
         activationToken = token
         activationFocusContextToken = automationContextToken
@@ -999,7 +1048,12 @@ final class SessionManager {
             }
         }
 
-        focusedSessionID = resolved
+        let foregroundTerminal = focusTerminalType.flatMap { type in
+            frontmostTerminalTypeProvider() == type ? type : nil
+        }
+        let keepsCycleFocus = focusTerminalType != nil && foregroundTerminal == nil && isFocusFromCycle
+        let fromCycle = activationToken.map { $0.trigger == .cycleHotkey } ?? keepsCycleFocus
+        setFocusedSession(resolved, fromCycle: fromCycle)
         if let focusTerminalType {
             liveFocus = LiveFocus(generation: focusGeneration, terminalType: focusTerminalType)
         }
@@ -1015,6 +1069,19 @@ final class SessionManager {
             )
         } else {
             logDebug(.session, "Focus cleared → isSessionFocused=\(isSessionFocused)")
+        }
+
+        updateMonitorRevealFromFocus(foregroundTerminal: foregroundTerminal)
+    }
+
+    private func updateMonitorRevealFromFocus(foregroundTerminal: TerminalType?) {
+        guard activationTarget == nil else { return }
+        if let foregroundTerminal {
+            monitorReveal = focusedTrackedSession(in: foregroundTerminal).flatMap {
+                makeMonitorReveal(for: $0, source: .terminalFocus)
+            }
+        } else if let reveal = monitorReveal, reveal.source == .terminalFocus, session(for: reveal) == nil {
+            monitorReveal = nil
         }
     }
 
@@ -1417,11 +1484,11 @@ final class SessionManager {
         // A remote tmux session's live pane UUID matches neither terminalSessionID nor a
         // suffix of it, so resolve it through the learned liveHostPaneID first.
         if let focusedID = focusedSessionID, focusedID == session.liveHostPaneID {
-            focusedSessionID = session.id
+            setFocusedSession(session.id, fromCycle: isFocusFromCycle)
         } else if let focusedID = focusedSessionID,
                   focusedID != session.terminalSessionID,
                   session.terminalSessionID.hasSuffix(":\(focusedID)") {
-            focusedSessionID = session.terminalSessionID
+            setFocusedSession(session.terminalSessionID, fromCycle: isFocusFromCycle)
         }
 
         if let focusedID = focusedSessionID,
@@ -1546,10 +1613,10 @@ final class SessionManager {
             sessions.remove(at: index)
         }
         if focusedSessionID == sessionID {
-            focusedSessionID = cycleOriginToRestore(
+            setFocusedSession(cycleOriginToRestore(
                 removedSessionID: sessionID,
                 wasActivationTarget: wasActivationTarget
-            )
+            ), fromCycle: isFocusFromCycle)
         }
         if lastActiveSessionID == sessionID {
             lastActiveSessionID = nil
@@ -1585,9 +1652,10 @@ final class SessionManager {
         commitInProgressBusyTime(now: now)
         sessions.forEach { animationController.cancel(sessionID: $0.id) }
         sessions = []
-        focusedSessionID = nil
+        setFocusedSession(nil)
         liveFocus = nil
         hideSuppression = nil
+        monitorReveal = nil
         lastActiveSessionID = nil
         lastNotificationTarget = nil
         lastCycleStep = nil
@@ -1635,7 +1703,7 @@ final class SessionManager {
                     .hotkey,
                     "cycle\(direction): returning to focused session \(session.id) (terminalFrontmost=\(wasTerminalFrontmost), focusedIsTracked=\(focusedIsTracked))"
                 )
-                focusedSessionID = session.id
+                setFocusedSession(session.id, fromCycle: true)
                 return (effectiveFocusID, session)
             }
         }
@@ -1685,7 +1753,7 @@ final class SessionManager {
         )
 
         if let target = result.targetSession {
-            focusedSessionID = target.id
+            setFocusedSession(target.id, fromCycle: true)
             lastCycleStep = (target.id, effectiveFocusID)
             lastForwardCycle = if let effectiveFocusID, effectiveFocusID != target.id {
                 (target.id, effectiveFocusID, now)
@@ -1714,7 +1782,7 @@ final class SessionManager {
               !origin.isHidden, origin.state != .backburner else { return nil }
         lastActiveSessionID = nil
         lastCycleStep = (origin.id, focusedID)
-        focusedSessionID = origin.id
+        setFocusedSession(origin.id, fromCycle: true)
         cyclingState = cyclingEngine.syncStateToFocus(
             sessions: sessions,
             focusedSessionID: focusedSessionID,
@@ -1751,7 +1819,7 @@ final class SessionManager {
         )
 
         if let target = result.targetSession {
-            focusedSessionID = target.id
+            setFocusedSession(target.id, fromCycle: true)
             lastCycleStep = (target.id, effectiveFocusID)
         }
         return result.targetSession

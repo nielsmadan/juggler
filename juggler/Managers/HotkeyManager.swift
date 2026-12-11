@@ -20,15 +20,18 @@ final class HotkeyManager {
     private var monitorCycleActive = false
     private let sessionManager: SessionManager
     private let activator: SessionActivator
+    private let now: () -> Date
     private let showBeacon: (String) -> Void
 
     init(
         sessionManager: SessionManager = .shared,
         activator: SessionActivator = .shared,
+        now: @escaping () -> Date = Date.init,
         showBeacon: @escaping (String) -> Void = { BeaconManager.shared.show(sessionName: $0) }
     ) {
         self.sessionManager = sessionManager
         self.activator = activator
+        self.now = now
         self.showBeacon = showBeacon
     }
 
@@ -93,18 +96,22 @@ final class HotkeyManager {
         SessionMenuManager.shared.toggleForFocusedSession()
     }
 
-    private func handleCycleForward(wasTerminalFrontmost: Bool) async {
+    func handleCycleForward(wasTerminalFrontmost: Bool) async {
         await activateWithRetry(
             direction: "forward",
+            trigger: .cycleHotkey,
             presentation: cyclePresentation(),
-            cycle: { self.sessionManager.cycleForward(wasTerminalFrontmost: wasTerminalFrontmost) }
+            cycle: { self.sessionManager.cycleForward(wasTerminalFrontmost: wasTerminalFrontmost, now: self.now()) }
         )
     }
 
-    private func handleCycleBackward(wasTerminalFrontmost: Bool) async {
-        if wasTerminalFrontmost, let origin = sessionManager.cycleBackToForwardOrigin() {
+    func handleCycleBackward(wasTerminalFrontmost: Bool) async {
+        if wasTerminalFrontmost, let origin = sessionManager.cycleBackToForwardOrigin(now: now()) {
             let outcome = await activator.activate(
-                session: origin, trigger: .hotkey, policy: .explicit, presentation: .cycleUndo
+                session: origin,
+                trigger: .cycleHotkey,
+                policy: .explicit,
+                presentation: .cycleUndo
             )
             switch outcome {
             case .activated: return
@@ -116,6 +123,7 @@ final class HotkeyManager {
         }
         await activateWithRetry(
             direction: "backward",
+            trigger: .cycleHotkey,
             presentation: cyclePresentation(),
             cycle: { self.sessionManager.cycleBackward(wasTerminalFrontmost: wasTerminalFrontmost) }
         )
@@ -131,20 +139,20 @@ final class HotkeyManager {
 
     private func activateWithRetry(
         direction: String,
+        trigger: ActivationTrigger = .hotkey,
         presentation: SessionActivationPresentation = .cycle,
         automaticRequest: SessionAutomaticActivation? = nil,
         cycle: () -> Session?
     ) async {
         logDebug(.hotkey, "Cycle \(direction) triggered")
         let outcome = await activator.activateFirstAvailable(
-            trigger: .hotkey,
+            trigger: trigger,
             presentation: presentation,
             automaticRequest: automaticRequest,
             nextSession: cycle
         )
         switch outcome {
-        case .activated:
-            return
+        case .activated: break
         case .unavailable:
             logDebug(.hotkey, "No session to cycle to")
         case let .failed(error):

@@ -42,8 +42,9 @@ struct SessionMonitorView: View {
 
     @State private var controller = SessionListController()
     @State private var isMonitorWindowKey = false
-    @State private var scrollTask: Task<Void, Never>?
-    @State private var pendingScrollSessionID: String?
+    @State private var pendingScroll: SessionMonitorScrollRequest?
+    @State private var scrollViewport = SessionMonitorViewport()
+    @State private var isScrolling = false
     /// Per-session stats-corner widths, captured via PreferenceKey so row content clears the corner.
     @State private var cornerWidths: [String: CGFloat] = [:]
 
@@ -72,7 +73,7 @@ struct SessionMonitorView: View {
         var id: String {
             switch self {
             case let .header(section, _):
-                "header-\(section.rawValue)"
+                Self.headerID(section)
             case let .session(session):
                 Self.sessionRowID(session.id)
             case let .placeholder(section):
@@ -82,17 +83,19 @@ struct SessionMonitorView: View {
             }
         }
 
-        /// Single source for a session row's scroll/identity key. `scrollToSelected`
-        /// must use this so the scroll target stays in lockstep with the row's id.
+        static func headerID(_ section: SectionType) -> String {
+            "header-\(section.rawValue)"
+        }
+
         static func sessionRowID(_ sessionID: String) -> String {
             "session-\(sessionID)"
         }
     }
 
-    private var sectionedRows: [SectionRow] {
+    private func sectionedRows(in sections: [(section: SectionType, sessions: [Session])]) -> [SectionRow] {
         var rows: [SectionRow] = []
 
-        for (section, sessions) in sessionManager.sessionsBySection() {
+        for (section, sessions) in sections {
             rows.append(.header(section, sectionTitle(section)))
             if sessions.isEmpty {
                 rows.append(.placeholder(section))
@@ -118,11 +121,11 @@ struct SessionMonitorView: View {
             .background(WindowAccessor { controller.ownWindow = $0 })
             .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext,
                                       isActive: isMonitorWindowKey) { action, _ in
-                handleSessionListAction(action)
+                updateSelection { handleSessionListAction(action) }
             }
             .keyWindowShortcutContext(ShortcutCenter.shared.sessionMonitorContext,
                                       isActive: isMonitorWindowKey) { action, _ in
-                handleSessionMonitorAction(action)
+                updateSelection { handleSessionMonitorAction(action) }
             }
             .shortcutHintHUD(
                 presenter: ShortcutCenter.shared.hintPresenter,
@@ -132,12 +135,12 @@ struct SessionMonitorView: View {
             .focusEffectDisabled()
             .onKeyPress(.downArrow) {
                 logDebug(.navigation, "onKeyPress downArrow → moveSelection (SwiftUI focus path)")
-                controller.moveSelection(by: 1, in: sessionManager.orderedVisibleSessions())
+                updateSelection { controller.moveSelection(by: 1, in: sessionManager.orderedVisibleSessions()) }
                 return .handled
             }
             .onKeyPress(.upArrow) {
                 logDebug(.navigation, "onKeyPress upArrow → moveSelection (SwiftUI focus path)")
-                controller.moveSelection(by: -1, in: sessionManager.orderedVisibleSessions())
+                updateSelection { controller.moveSelection(by: -1, in: sessionManager.orderedVisibleSessions()) }
                 return .handled
             }
             .sheet(item: $controller.sessionToRename) { session in
@@ -162,21 +165,15 @@ struct SessionMonitorView: View {
                 )
             }
             .onChange(of: sessionManager.listedSessions) { _, newSessions in
-                controller.syncMonitorSelection(sessionManager: sessionManager)
+                repairSelection()
                 let alive = Set(newSessions.map(\.id))
                 let liveCornerWidths = cornerWidths.filter { alive.contains($0.key) }
                 if liveCornerWidths != cornerWidths { cornerWidths = liveCornerWidths }
             }
-            .onChange(of: sessionManager.orderedVisibleSessions().map(\.id)) {
-                controller.syncMonitorSelection(sessionManager: sessionManager)
-            }
+            .onChange(of: sessionManager.orderedVisibleSessions().map(\.id)) { repairSelection() }
             .onAppear {
                 controller.ownerLabel = "Monitor"
-                controller.syncMonitorSelection(sessionManager: sessionManager)
-            }
-            .onDisappear {
-                scrollTask?.cancel()
-                pendingScrollSessionID = nil
+                repairSelection()
             }
             .onChange(of: queueOrderMode) { _, newMode in
                 if let mode = QueueOrderMode(rawValue: newMode) {
@@ -189,25 +186,26 @@ struct SessionMonitorView: View {
                 }
             }
             .onChange(of: selectionSource) { previous, current in
-                controller.syncCurrentSelection(from: previous, to: current, sessions: sessionManager.listedSessions)
-            }
-            .onChange(of: sessionManager.focusedSessionID) { _, newFocusedID in
-                controller.selectListedSession(matching: newFocusedID, in: sessionManager.listedSessions)
-            }
-            .onChange(of: sessionManager.revealedHiddenSessionID) { _, revealedID in
-                controller.selectListedSession(matching: revealedID, in: sessionManager.listedSessions)
-            }
-            .onChange(of: sessionManager.isSessionFocused) { _, isFocused in
-                // Resync selection when a terminal becomes active, so arrow-key
-                // drift in the monitor doesn't persist when returning to the terminal.
-                // Skip if an activation is in flight — the focus event for the target
-                // session hasn't arrived yet, so resyncing would flash the old session.
-                if isFocused, sessionManager.activationTarget == nil {
-                    controller.selectListedSession(
-                        matching: sessionManager.focusedSessionID,
-                        in: sessionManager.listedSessions
+                guard !sessionManager.isFocusFromCycle else { return }
+                updateSelection {
+                    controller.syncCurrentSelection(
+                        from: previous,
+                        to: current,
+                        sessions: sessionManager.listedSessions
                     )
                 }
+            }
+            .onChange(of: sessionManager.focusedSessionID) { _, newFocusedID in
+                syncSelectionToFocus(newFocusedID)
+            }
+            .onChange(of: sessionManager.revealedHiddenSessionID) { _, revealedID in
+                syncSelectionToFocus(revealedID)
+            }
+            .onChange(of: sessionManager.isSessionFocused) { _, isFocused in
+                if isFocused { syncSelectionOnTerminalActivation() }
+            }
+            .onChange(of: sessionManager.monitorReveal) { _, reveal in
+                revealFocusedRow(reveal)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
                 if let window = notification.object as? NSWindow, WindowManager.shared.isMainWindow(window) {
@@ -266,19 +264,14 @@ struct SessionMonitorView: View {
     private var sessionList: some View {
         ScrollViewReader { proxy in
             sessionListContent
-                .onChange(of: controller.selectedSessionID) { _, _ in scrollToSelected(proxy) }
-                .onChange(of: sessionManager.orderedVisibleSessions().map(\.id)) { _, current in
-                    if let id = pendingScrollSessionID, id == controller.selectedSessionID, current.contains(id) {
-                        scrollToSelected(proxy)
-                    }
-                }
                 .onChange(of: isMonitorWindowKey) { _, isKey in
-                    if isKey { scrollToSelected(proxy) }
+                    if isKey { revealSelection() }
                 }
-                // Switching modes swaps the container (List ↔ LazyVStack) and its
-                // row-id scheme, so re-reveal the selection in the new layout.
-                .onChange(of: queueOrderMode) { _, _ in scrollToSelected(proxy) }
+                .onAppear { if isMonitorWindowKey { revealSelection() } }
+                .onChange(of: queueOrderMode) { _, _ in revealSelection() }
+                .task(id: readyScroll) { await performScroll(with: proxy) }
         }
+        .onDisappear { pendingScroll = nil }
     }
 
     @ViewBuilder
@@ -300,29 +293,59 @@ struct SessionMonitorView: View {
                 }
             }
         } else {
-            // Fair/Prio mode: use a single stack so UP moves can animate smoothly.
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(sectionedRows) { row in
-                        switch row {
-                        case let .header(_, title):
-                            sectionHeader(title)
-                        case let .session(session):
-                            scrollViewSessionRow(session)
-                        case .placeholder:
-                            emptyPlaceholder
-                                .padding(.horizontal, 16)
-                        case .divider:
-                            Divider()
-                                .padding(.leading, 16)
-                        }
-                    }
-                }
-                .animation(
-                    reduceMotion ? nil : .easeInOut(duration: SectionAnimationTiming.upMoveDuration),
-                    value: sessionManager.listedSessions.map(\.id)
+            sectionedSessionList
+        }
+    }
+
+    private var sectionedSessionList: some View {
+        let sections = sessionManager.sessionsBySection()
+        let head = sections.lazy.compactMap { section, sessions in
+            sessions.first.map { session in
+                SessionMonitorViewport.Head(
+                    headerID: SectionRow.headerID(section),
+                    rowID: SectionRow.sessionRowID(session.id),
+                    followsLeadingHeader: section == sections.first?.section
                 )
             }
+        }.first
+
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(sectionedRows(in: sections)) { row in
+                    switch row {
+                    case let .header(_, title):
+                        sectionHeader(title)
+                    case let .session(session):
+                        scrollViewSessionRow(session)
+                    case .placeholder:
+                        emptyPlaceholder
+                            .padding(.horizontal, 16)
+                    case .divider:
+                        Divider()
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: SectionAnimationTiming.upMoveDuration),
+                value: sessionManager.listedSessions.map(\.id)
+            )
+        }
+        .onChange(of: head, initial: true) { _, head in updateViewportHead(head) }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top <= 1
+        } action: { _, isAtTop in
+            updateViewportHead(head)
+            scrollViewport.isAtTop = isAtTop
+        }
+        .onScrollPhaseChange { _, phase in
+            isScrolling = phase.isScrolling
+            if isScrolling, case .keepTop = pendingScroll { pendingScroll = nil }
+        }
+        .onDisappear {
+            scrollViewport = SessionMonitorViewport()
+            isScrolling = false
+            if case .keepTop = pendingScroll { pendingScroll = nil }
         }
     }
 
@@ -334,42 +357,139 @@ struct SessionMonitorView: View {
             && queueOrderMode != QueueOrderMode.static.rawValue
     }
 
-    private func scrollToSelected(_ proxy: ScrollViewProxy) {
-        scrollTask?.cancel()
-        pendingScrollSessionID = nil
-        guard let id = controller.selectedSessionID,
-              let session = sessionManager.listedSessions.first(where: { $0.id == id }) else {
-            logDebug(.navigation, "scrollToSelected skipped — no valid selection")
+    private func updateViewportHead(_ head: SessionMonitorViewport.Head?) {
+        guard head != scrollViewport.head else { return }
+        if let correction = scrollViewport.correction(for: head, isScrolling: isScrolling) {
+            queueScroll(correction)
+        } else if case .keepTop = pendingScroll {
+            pendingScroll = nil
+        }
+        scrollViewport.head = head
+    }
+
+    private func syncSelectionOnTerminalActivation() {
+        guard sessionManager.activationTarget == nil else { return }
+        if sessionManager.isFocusFromCycle {
+            guard let reveal = sessionManager.monitorReveal, reveal.source == .cycle,
+                  reveal.sessionID == sessionManager.focusedSessionID,
+                  let session = sessionManager.session(for: reveal) else { return }
+            controller.setSelection(toSessionID: session.id, syncColor: false, sessionManager: sessionManager)
+        } else {
+            controller.selectListedSession(
+                matching: sessionManager.focusedSessionID,
+                in: sessionManager.listedSessions
+            )
+        }
+    }
+
+    private func repairSelection() {
+        updateSelection(reveal: !sessionManager.isFocusFromCycle) {
+            controller.syncMonitorSelection(sessionManager: sessionManager)
+        }
+    }
+
+    private func syncSelectionToFocus(_ id: String?) {
+        guard !sessionManager.isFocusFromCycle else { return }
+        updateSelection { controller.selectListedSession(matching: id, in: sessionManager.listedSessions) }
+    }
+
+    private func updateSelection(reveal: Bool = true, _ update: () -> Void) {
+        let previous = controller.selectedSessionID
+        update()
+        if reveal, isMonitorWindowKey, previous != controller.selectedSessionID { revealSelection() }
+    }
+
+    private func revealSelection() {
+        guard let id = controller.selectedSessionID else {
+            if case .keepTop = pendingScroll { return }
+            pendingScroll = nil
             return
         }
+        queueScroll(.selection(sessionID: id))
+    }
 
-        // In the sectioned (Fair/Prio) layout a row only exists while it's
-        // rendered — a session mid-DOWN-animation has no effective section and
-        // isn't in `sectionedRows`, so scrolling to it would target a missing id
-        // (and fire scrolls at a row set that's still moving).
-        if usesSectionRowIDs, animationController.effectiveSection(for: session) == nil {
-            pendingScrollSessionID = id
-            logDebug(.navigation, "scrollToSelected skipped — selected row not rendered (mid-animation): \(id)")
+    private func revealFocusedRow(_ reveal: SessionManager.MonitorReveal?) {
+        guard let reveal, let session = sessionManager.session(for: reveal) else {
+            if case .focus = pendingScroll { pendingScroll = nil }
             return
         }
+        controller.setSelection(
+            toSessionID: session.id,
+            syncColor: reveal.source == .terminalFocus,
+            sessionManager: sessionManager
+        )
+        queueScroll(.focus(sessionID: session.id, revealID: reveal.id))
+    }
 
-        let target: String = usesSectionRowIDs ? SectionRow.sessionRowID(id) : id
-        logDebug(.navigation, "scrollToSelected scheduling scrollTo(\(target))")
+    private func focusedRow(for revealID: UUID) -> Session? {
+        guard let reveal = sessionManager.monitorReveal, reveal.id == revealID else { return nil }
+        return sessionManager.session(for: reveal)
+    }
 
-        // Coalesce: cancel any pending scroll and schedule one a frame out. Rapid
-        // navigation collapses to a single scrollTo on the latest selection rather
-        // than enqueuing many async calls that fight each other and thrash the
-        // animating LazyVStack into a layout hang. The short delay also lets a
-        // freshly-shown window complete a layout pass before we scroll.
-        scrollTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(16))
-            guard !Task.isCancelled, controller.selectedSessionID == id,
-                  let current = sessionManager.listedSessions.first(where: { $0.id == id }) else { return }
-            if usesSectionRowIDs, animationController.effectiveSection(for: current) == nil {
-                pendingScrollSessionID = id
+    private func queueScroll(_ request: SessionMonitorScrollRequest) {
+        if case let .focus(_, revealID) = pendingScroll, focusedRow(for: revealID) == nil {
+            pendingScroll = nil
+        }
+        let next = request.coalesced(replacingPending: pendingScroll)
+        if next != pendingScroll { pendingScroll = next }
+    }
+
+    private struct ResolvedScroll: Equatable {
+        let request: SessionMonitorScrollRequest
+        let targetID: String
+    }
+
+    private var readyScroll: ResolvedScroll? {
+        guard let pendingScroll else { return nil }
+        switch pendingScroll {
+        case let .keepTop(head):
+            guard usesSectionRowIDs, !isScrolling, scrollViewport.head == head else { return nil }
+            return ResolvedScroll(request: pendingScroll, targetID: head.targetID)
+        case let .selection(id):
+            guard let session = sessionManager.listedSession(id: id) else { return nil }
+            return resolveRowScroll(pendingScroll, for: session)
+        case let .focus(_, revealID):
+            guard let session = focusedRow(for: revealID) else { return nil }
+            return resolveRowScroll(pendingScroll, for: session)
+        }
+    }
+
+    private func resolveRowScroll(_ request: SessionMonitorScrollRequest, for session: Session) -> ResolvedScroll? {
+        guard controller.selectedSessionID == session.id else { return nil }
+        if usesSectionRowIDs, !session.isHidden, let down = animationController.downAnimation,
+           down.sessionID == session.id, down.phase != .arriving { return nil }
+        let target = usesSectionRowIDs ? SectionRow.sessionRowID(session.id) : session.id
+        return ResolvedScroll(request: request, targetID: target)
+    }
+
+    private func performScroll(with proxy: ScrollViewProxy) async {
+        guard let scroll = readyScroll else { return }
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !Task.isCancelled, readyScroll == scroll else { return }
+        pendingScroll = nil
+        unpinGroupedHeaders()
+        switch scroll.request {
+        case let .keepTop(head):
+            proxy.scrollTo(scroll.targetID, anchor: head.followsLeadingHeader ? .top : nil)
+        case .selection:
+            proxy.scrollTo(scroll.targetID)
+        case .focus:
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                proxy.scrollTo(scroll.targetID)
+            }
+        }
+    }
+
+    private func unpinGroupedHeaders() {
+        guard queueOrderMode == QueueOrderMode.grouped.rawValue,
+              let root = controller.ownWindow?.contentView else { return }
+        var views = [root]
+        while let view = views.popLast() {
+            if let table = (view as? NSScrollView)?.documentView as? NSTableView {
+                if table.floatsGroupRows { table.floatsGroupRows = false }
                 return
             }
-            proxy.scrollTo(target)
+            views.append(contentsOf: view.subviews)
         }
     }
 
@@ -428,7 +548,7 @@ struct SessionMonitorView: View {
                          activeColor: CyclingColors.palette[4],
                          help: "Beacon: show session name when cycling")
             Button {
-                controller.toggleHiddenVisibility(sessionManager: sessionManager)
+                updateSelection { controller.toggleHiddenVisibility(sessionManager: sessionManager) }
                 ShortcutCenter.shared.sessionMonitorContext.notify(.toggleHiddenVisibility)
             } label: {
                 Image(systemName: sessionManager.showsHiddenSessions ? "eye" : "eye.slash")
@@ -692,7 +812,7 @@ struct SessionMonitorView: View {
                     isEnabled: action.isAvailable(in: currentQueueOrderMode),
                     disabledHelp: action.unavailableHelp
                 ) {
-                    performRowAction(action, session: session)
+                    updateSelection { performRowAction(action, session: session) }
                 }
             }
         }

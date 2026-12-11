@@ -262,9 +262,9 @@ struct BackburnerActionTests {
                                              registry: registry) { [weak self] title, _, _, _ in
                 self?.activationFeedback.append(title)
             }
-            return HotkeyManager(sessionManager: manager, activator: activator) { [weak self] in
+            return HotkeyManager(sessionManager: manager, activator: activator, showBeacon: { [weak self] in
                 self?.feedback.append($0)
-            }
+            })
         }()
 
         private init(manager: SessionManager, bridge: SessionActivatorMockBridge, registry: TerminalBridgeRegistry) {
