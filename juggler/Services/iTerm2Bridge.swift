@@ -93,6 +93,7 @@ actor ITerm2Bridge: TerminalBridge {
 
     private var healthCheckTask: Task<Void, Never>?
     private var startupMonitorTask: Task<Void, Never>?
+    private var nextStartupRetryAt: ContinuousClock.Instant?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectID: UUID?
 
@@ -275,6 +276,7 @@ actor ITerm2Bridge: TerminalBridge {
         startEventListener()
         startHealthCheck()
         await setDaemonState(.ready)
+        await HookServer.shared.iterm2DaemonDidBecomeReady()
     }
 
     private func transitionToWaiting() async {
@@ -744,6 +746,28 @@ actor ITerm2Bridge: TerminalBridge {
 
     func restart() async throws {
         try await lifecycle.enqueue(.restart) { try await self.restartDaemon() }.value
+    }
+
+    func retryFailedStartup() async {
+        guard await Self.canRetryFailedStartup, !Task.isCancelled else { return }
+
+        let now = ContinuousClock.now
+        if let nextStartupRetryAt, now < nextStartupRetryAt { return }
+        guard resolveDaemonPython() != nil else { return }
+        nextStartupRetryAt = now.advanced(by: .seconds(30))
+
+        try? await lifecycle.enqueue(.restart) {
+            guard await Self.canRetryFailedStartup else { return }
+            try await self.restartDaemon()
+        }.value
+    }
+
+    @MainActor
+    private static var canRetryFailedStartup: Bool {
+        guard case .failed = ITerm2DaemonStatus.shared.state else { return false }
+        let defaults = UserDefaults.standard
+        return defaults.bool(forKey: AppStorageKeys.hasCompletedOnboarding)
+            && defaults.bool(forKey: AppStorageKeys.iterm2Enabled)
     }
 
     private func restartDaemon() async throws {

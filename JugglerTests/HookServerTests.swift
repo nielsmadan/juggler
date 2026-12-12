@@ -1267,6 +1267,32 @@ struct HookServerTests {
 /// discriminated by the JSON `protocol` field, and never consults `HookEventMapper`.
 @Suite("HookServer — protocol-v1 status")
 struct HookServerStatusTests {
+    private actor TerminalInfoBridge: TerminalBridge {
+        private(set) var startupRetryRequests = 0
+
+        func start() async throws {}
+        func retryFailedStartup() async { startupRetryRequests += 1 }
+        func stop() async {}
+        func activate(sessionID _: String) async throws {}
+        func highlight(
+            sessionID _: String,
+            tabConfig _: HighlightConfig?,
+            paneConfig _: HighlightConfig?
+        ) async throws {}
+
+        func getSessionInfo(sessionID: String) async throws -> TerminalSessionInfo? {
+            TerminalSessionInfo(
+                id: sessionID,
+                tabName: "Tab \(sessionID)",
+                windowName: "Window",
+                tabIndex: 0,
+                paneIndex: 0,
+                paneCount: 1,
+                isActive: false
+            )
+        }
+    }
+
     @Test func statusPayloadDecodesProtocolOne() throws {
         let payload = try JSONDecoder().decode(
             HooklinesinkerStatus.self,
@@ -1591,6 +1617,35 @@ struct HookServerStatusTests {
         #expect(manager.sessions.count == 2)
         #expect(manager.sessions.contains { $0.id == "s1" && $0.state == .idle })
         #expect(manager.sessions.contains { $0.id == "s2" && $0.state == .working })
+    }
+
+    @Test @MainActor func iterm2TerminalInfoWaitsForDaemonReadiness() async throws {
+        let manager = SessionManager()
+        let registry = TerminalBridgeRegistry()
+        let bridge = TerminalInfoBridge()
+        await registry.register(bridge, for: .iterm2)
+        await registry.register(bridge, for: .wezterm)
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: registry)
+
+        let statuses = try Self.decodeAll([
+            TestFixtures.statusJSON(bindingId: "restored", terminalSessionID: "restored"),
+            TestFixtures.statusJSON(bindingId: "wezterm", terminalSessionID: "wezterm", terminalType: "wezterm")
+        ])
+        await server.hydrate(statuses)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(bindingId: "live", terminalSessionID: "live"))
+        await server.waitForTerminalRefreshes()
+
+        #expect(manager.sessions.map(\.id).sorted() == ["live", "restored", "wezterm"])
+        #expect(manager.sessions.first { $0.id == "restored" }?.terminalTabName == nil)
+        #expect(manager.sessions.first { $0.id == "live" }?.terminalTabName == nil)
+        #expect(manager.sessions.first { $0.id == "wezterm" }?.terminalTabName == "Tab wezterm")
+        #expect(await bridge.startupRetryRequests == 2)
+
+        await server.iterm2DaemonDidBecomeReady()
+        await server.waitForTerminalRefreshes()
+
+        #expect(manager.sessions.first { $0.id == "restored" }?.terminalTabName == "Tab restored")
+        #expect(manager.sessions.first { $0.id == "live" }?.terminalTabName == "Tab live")
     }
 
     @Test @MainActor func hydrationKeepsBothTerminalBindingsOfOneNativeSession() async throws {

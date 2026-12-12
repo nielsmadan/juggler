@@ -17,6 +17,7 @@ struct HookAddressingContext: Sendable {
 
 nonisolated protocol TerminalBridge: Sendable {
     func start() async throws
+    func retryFailedStartup() async
     func stop() async
     func activate(sessionID: String) async throws
     func highlight(sessionID: String, tabConfig: HighlightConfig?, paneConfig: HighlightConfig?) async throws
@@ -29,6 +30,7 @@ nonisolated protocol TerminalBridge: Sendable {
 }
 
 extension TerminalBridge {
+    func retryFailedStartup() async {}
     func prepareAddressing(sessionID _: String, context _: HookAddressingContext) async {}
 }
 

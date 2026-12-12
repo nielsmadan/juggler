@@ -10,6 +10,7 @@ actor HookServer {
     private var pendingActions: [HookServerRequestAction] = []
     private var terminalRefreshTasks: [String: Task<Void, Never>] = [:]
     private var pendingTerminalRefreshes: [String: TerminalRefreshRequest] = [:]
+    private var hasConnectedToITerm2 = false
     private var warnedEmptySessionSources: Set<String> = []
     /// Hooklinesinker binding IDs already handled live before hydration ran, so a live event
     /// racing hydration can't have a stale stored record replayed over it. Cleared once hydrated.
@@ -676,6 +677,26 @@ actor HookServer {
         )
     }
 
+    func iterm2DaemonDidBecomeReady() async {
+        guard !hasConnectedToITerm2 else { return }
+        hasConnectedToITerm2 = true
+
+        let generation = workGeneration
+        let terminalSessionIDs = await MainActor.run {
+            Set(sessionManager.sessions.lazy.filter { $0.terminalType == .iterm2 }.map(\.terminalSessionID))
+        }
+        guard generation == workGeneration else { return }
+
+        for terminalSessionID in terminalSessionIDs {
+            scheduleTerminalRefresh(
+                terminalSessionID: terminalSessionID,
+                terminalType: .iterm2,
+                remoteHost: nil,
+                listenSocket: nil
+            )
+        }
+    }
+
     private func scheduleTerminalRefresh(
         terminalSessionID: String,
         terminalType: TerminalType,
@@ -777,15 +798,20 @@ actor HookServer {
     private func updateTerminalInfo(terminalSessionID: String, terminalType: TerminalType) async {
         guard !terminalSessionID.isEmpty else { return }
 
-        await MainActor.run {
-            logDebug(.hooks, "updateTerminalInfo: calling getSessionInfo for \(terminalSessionID)")
-        }
-
         guard let bridge = await terminalBridgeRegistry.bridge(for: terminalType) else {
             await MainActor.run {
                 logDebug(.hooks, "No bridge available for \(terminalType.displayName)")
             }
             return
+        }
+
+        if terminalType == .iterm2, !hasConnectedToITerm2 {
+            await bridge.retryFailedStartup()
+            return
+        }
+
+        await MainActor.run {
+            logDebug(.hooks, "updateTerminalInfo: calling getSessionInfo for \(terminalSessionID)")
         }
 
         do {

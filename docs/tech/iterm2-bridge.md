@@ -53,6 +53,11 @@ Readiness is split across two phases so the bridge actor isn't blocked for the f
 
 Readiness is verified by a strict ping round-trip, not socket existence: `daemonPingSucceeds` connects, sends `{"command":"ping"}`, and requires a decoded `status == "ok"`. This avoids false positives from stale socket files or a just-bound-but-not-yet-serving daemon. Both wait loops also bail early if `daemonProcess.isRunning` goes false - the `terminationHandler` records the failure in that case.
 
+Session restoration and live hooks can populate rows during startup. After the first successful
+readiness ping, `HookServer` queues a terminal details refresh for each iTerm2 pane it is tracking
+and enables iTerm2 lookups for subsequent hook events. If startup fails, incoming hooks can
+request a throttled retry after the Python runtime becomes available.
+
 **Why:** iTerm2's Python API may be slow to accept connections (or iTerm2 may be launching), so a single short timeout would spuriously fail; a single long synchronous wait would pin the actor for up to a minute. The split keeps the fast path fast and the slow path non-blocking.
 
 ### Python runtime selection
