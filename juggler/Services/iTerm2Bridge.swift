@@ -779,7 +779,7 @@ actor ITerm2Bridge: TerminalBridge {
     }
 
     @MainActor
-    private func handleDaemonEvent(_ event: DaemonEvent) {
+    private func handleDaemonEvent(_ event: DaemonEvent) async {
         switch event.event {
         case "focus_changed":
             logDebug(.daemon, "Focus changed to: \(event.sessionID ?? "nil")")
@@ -788,7 +788,7 @@ actor ITerm2Bridge: TerminalBridge {
         case "session_terminated":
             guard let sessionID = event.sessionID else { return }
             logInfo(.daemon, "Session terminated in iTerm2: \(sessionID)")
-            SessionManager.shared.removeSessionsByTerminalID(sessionID)
+            await HookServer.shared.terminalDidClose(sessionID, terminalType: .iterm2)
         case "terminal_info":
             guard let sessionID = event.sessionID else { return }
             logDebug(.daemon, "Terminal info update for: \(sessionID)")

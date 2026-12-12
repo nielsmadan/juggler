@@ -34,6 +34,7 @@ final class SessionManager {
     )
 
     private(set) var sessions: [Session] = []
+    @ObservationIgnored private(set) var sessionResetGeneration = 0
     var showsHiddenSessions = false
 
     var listedSessions: [Session] {
@@ -1155,12 +1156,15 @@ final class SessionManager {
     private func updateAgentSessionIdentity(
         at index: Int,
         incoming: AgentSessionIdentity,
-        event: String?
+        event: String?,
+        source: StatusSource
     ) -> SessionIdentityTransition {
         let current = sessions[index].agentSessionIdentity
         let transientNote = sessions[index].note
         let transientName = sessions[index].customName
-        let transition = SessionIdentityTransition.resolve(current: current, incoming: incoming, event: event)
+        let transition = SessionIdentityTransition.resolve(
+            current: current, incoming: incoming, event: event, source: source
+        )
         switch transition {
         case .unchanged, .rejected:
             return transition
@@ -1195,6 +1199,9 @@ final class SessionManager {
             sessions[index].note = noteStore.note(for: incoming)
             sessions[index].customName = nameStore.name(for: incoming)
             sessions[index].disposition = dispositionStore.disposition(for: incoming)
+            sessions[index].gitBranch = nil
+            sessions[index].gitRepoName = nil
+            sessions[index].transcriptPath = nil
             sessions[index].details = SessionDetails()
             sessions[index].bindingTurnObservations = [:]
             sessions[index].turnCount = 0
@@ -1376,11 +1383,18 @@ final class SessionManager {
             let wasPrioritized = sessions[index].isPrioritized
 
             let incomingIdentity = AgentSessionIdentity(agent: agent, agentSessionID: agentSessionID)
-            let transition = updateAgentSessionIdentity(at: index, incoming: incomingIdentity, event: event)
+            let transition = updateAgentSessionIdentity(
+                at: index,
+                incoming: incomingIdentity,
+                event: event,
+                source: source
+            )
             guard transition != .rejected else { return false }
+            let isReplacement = if case .replaced = transition { true } else { false }
+            if isReplacement { sessions[index].projectPath = projectPath }
+            sessions[index].hookUpdateToken = UUID()
 
-            // Keep the row's bindings fresh on every hook (before the backburner
-            // early-return, so backburnered remote sessions stay reachable too).
+            // Backburnered remote sessions still need a live pane for activation.
             refreshBindingsRevealingHidden(at: index, event: event, bindingID: bindingID)
             sessions[index].details = detailsChange?.applied(to: sessions[index].details) ?? sessions[index].details
             sessions[index].recordBindingTurns(bindingID: bindingID, detailsChange: detailsChange)
@@ -1394,12 +1408,11 @@ final class SessionManager {
                 remoteHost: remoteHost
             )
 
-            let isReplacement = if case .replaced = transition { true } else { false }
             applyIncomingState(sessionID: compositeID, state: state, event: event, source: source,
                                detailsChange: detailsChange, bindingID: bindingID, allowsAnimation: !isReplacement)
             reconcilePrioritizedPlacement(sessionID: compositeID, wasPrioritized: wasPrioritized, now: Date(),
                                           allowsAnimation: !isReplacement)
-            let turnOrigin: SessionState? = if case .replaced = transition { nil } else { oldState }
+            let turnOrigin: SessionState? = isReplacement ? nil : oldState
             if source == .live, let updatedIndex = sessions.firstIndex(where: { $0.id == compositeID }),
                Self.isNewTurn(old: turnOrigin, new: sessions[updatedIndex].state, event: event) {
                 sessions[updatedIndex].turnCount += 1
@@ -1451,20 +1464,23 @@ final class SessionManager {
                                    allowsAutomation: source == .live)
 
             // Highlight immediately without waiting for the next app switch
-            let frontmostBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            if session.terminalType == .kitty,
-               frontmostBundle == TerminalType.kitty.bundleIdentifier {
-                logDebug(
-                    .kitty,
-                    "New kitty session \(session.terminalSessionID) created while kitty is frontmost, setting focus"
-                )
-                updateFocusedSession(terminalSessionID: session.terminalSessionID)
-            }
+            focusNewKittySessionIfFrontmost(session)
 
             logInfo(.session, "New session added: \(session.displayName)")
             reorderNewSessionIfNeeded(sessionID: session.id)
             return true
         }
+    }
+
+    private func focusNewKittySessionIfFrontmost(_ session: Session) {
+        guard session.terminalType == .kitty,
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == TerminalType.kitty.bundleIdentifier
+        else { return }
+        logDebug(
+            .kitty,
+            "New kitty session \(session.terminalSessionID) created while kitty is frontmost, setting focus"
+        )
+        updateFocusedSession(terminalSessionID: session.terminalSessionID)
     }
 
     /// Reconciles focus state for a session that was just appended. Focus events can
@@ -1585,8 +1601,7 @@ final class SessionManager {
     func removeSessionsByTerminalID(_ terminalSessionID: String, now: Date = Date()) {
         guard !terminalSessionID.isEmpty else { return }
         let matching = sessions.filter {
-            $0.terminalSessionID == terminalSessionID
-                || $0.terminalSessionID.hasSuffix(":\(terminalSessionID)")
+            Session.matchesTerminalID($0.terminalSessionID, reportedID: terminalSessionID)
         }
         for session in matching {
             removeSession(sessionID: session.id, now: now)
@@ -1645,6 +1660,7 @@ final class SessionManager {
 
     /// Clears Juggler's rows only; `SessionReset` pairs it with clearing the ledger they hydrate from.
     func clearAllSessions(now: Date = Date()) {
+        sessionResetGeneration += 1
         endActivation()
         commitInProgressBusyTime(now: now)
         sessions.forEach { animationController.cancel(sessionID: $0.id) }

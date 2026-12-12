@@ -3,13 +3,16 @@ import Network
 
 actor HookServer {
     @MainActor
-    static let shared = HookServer()
+    static let shared = HookServer(loadRunningSessions: {
+        try await HooklinesinkerClient.shared.sessions(timeout: .seconds(5))
+    })
 
     private var listener: NWListener?
     private var eventProcessingTask: Task<Void, Never>?
     private var pendingActions: [HookServerRequestAction] = []
     private var terminalRefreshTasks: [String: Task<Void, Never>] = [:]
     private var pendingTerminalRefreshes: [String: TerminalRefreshRequest] = [:]
+    private var sessionReconciliations: [String: PendingSessionReconciliation] = [:]
     private var hasConnectedToITerm2 = false
     private var warnedEmptySessionSources: Set<String> = []
     /// Hooklinesinker binding IDs already handled live before hydration ran, so a live event
@@ -25,6 +28,7 @@ actor HookServer {
     private let sessionManager: SessionManager
     private let terminalBridgeRegistry: TerminalBridgeRegistry
     private let willProcessQueuedAction: (@Sendable () async -> Void)?
+    private let loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)?
     private let notificationSink: (@MainActor @Sendable (String, SessionNotificationTarget) -> Void)?
     private let notificationManager: NotificationManager
     private var suppressedCodexPermissionBindings: Set<String> = []
@@ -37,12 +41,14 @@ actor HookServer {
         sessionManager: SessionManager? = nil,
         terminalBridgeRegistry: TerminalBridgeRegistry = .shared,
         willProcessQueuedAction: (@Sendable () async -> Void)? = nil,
+        loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)? = nil,
         notificationSink: (@MainActor @Sendable (String, SessionNotificationTarget) -> Void)? = nil,
         notificationManager: NotificationManager = .shared
     ) {
         self.sessionManager = sessionManager ?? .shared
         self.terminalBridgeRegistry = terminalBridgeRegistry
         self.willProcessQueuedAction = willProcessQueuedAction
+        self.loadRunningSessions = loadRunningSessions
         self.notificationSink = notificationSink
         self.notificationManager = notificationManager
     }
@@ -90,6 +96,10 @@ actor HookServer {
         }
         terminalRefreshTasks.removeAll()
         pendingTerminalRefreshes.removeAll()
+        for pending in sessionReconciliations.values {
+            pending.task.cancel()
+        }
+        sessionReconciliations.removeAll()
     }
 
     private func handleConnection(_ connection: NWConnection) {
@@ -120,18 +130,24 @@ actor HookServer {
     private func enqueue(_ action: HookServerRequestAction) async {
         if case .none = action { return }
 
-        if pendingActions.count >= maxPendingActions {
-            pendingActions.removeFirst()
-            await MainActor.run {
-                logWarning(.hooks, "Hook event queue full; dropped oldest pending event")
+        let queueWasFull = pendingActions.count >= maxPendingActions
+        if queueWasFull {
+            let dropped = pendingActions.removeFirst()
+            if case let .reconcileSession(pane, requestID, _) = dropped {
+                finishSessionReconciliation(pane: pane, requestID: requestID)
             }
         }
         pendingActions.append(action)
-        guard eventProcessingTask == nil else { return }
-
-        let generation = workGeneration
-        eventProcessingTask = Task { [weak self] in
-            await self?.processQueuedActions(generation: generation)
+        if eventProcessingTask == nil {
+            let generation = workGeneration
+            eventProcessingTask = Task { [weak self] in
+                await self?.processQueuedActions(generation: generation)
+            }
+        }
+        if queueWasFull {
+            await MainActor.run {
+                logWarning(.hooks, "Hook event queue full; dropped oldest pending event")
+            }
         }
     }
 
@@ -155,6 +171,15 @@ actor HookServer {
     func waitForTerminalRefreshes() async {
         while !terminalRefreshTasks.isEmpty {
             let tasks = Array(terminalRefreshTasks.values)
+            for task in tasks {
+                await task.value
+            }
+        }
+    }
+
+    func waitForSessionReconciliations() async {
+        while !sessionReconciliations.isEmpty {
+            let tasks = sessionReconciliations.values.map(\.task)
             for task in tasks {
                 await task.value
             }
@@ -314,6 +339,8 @@ actor HookServer {
         switch action {
         case let .status(status):
             await handleStatus(status)
+        case let .reconcileSession(pane, requestID, snapshot):
+            await reconcileSession(pane: pane, requestID: requestID, snapshot: snapshot)
         case let .hook(payload):
             await handleUnifiedHookEvent(payload)
         case let .kittyEvent(payload):
@@ -357,28 +384,23 @@ actor HookServer {
 
     // Once tmux detaches, hooklinesinker withholds the terminal; remove the row it had while attached.
     @MainActor
-    private func detachedTmuxRowIDs(for status: HooklinesinkerStatus) -> [String] {
-        guard let pane = status.tmux?.pane, !pane.isEmpty, !status.session.id.isEmpty else { return [] }
-        return sessionManager.sessions
+    private func removeDetachedTmuxRows(for status: HooklinesinkerStatus) -> Bool {
+        guard let pane = status.tmux?.pane, !pane.isEmpty, !status.session.id.isEmpty else { return false }
+        let rowIDs = sessionManager.sessions
             .filter {
                 $0.tmuxPane == pane && $0.agentSessionID == status.session.id && $0.agent == status.jugglerAgent
             }
             .map(\.id)
-    }
-
-    @MainActor
-    private func removeDetachedTmuxRows(_ rowIDs: [String]) {
         for rowID in rowIDs {
             logDebug(.hooks, "Removing \(rowID): its tmux session has no attached client")
             sessionManager.removeSession(sessionID: rowID)
         }
+        return !rowIDs.isEmpty
     }
 
     // MARK: - Protocol-v1 status ingress
 
-    /// Replays the running records `hooklinesinker sessions --json` returned through the same
-    /// path live events take. Records whose binding already arrived live are skipped, so a
-    /// stored snapshot can never overwrite a fresher event or duplicate its row.
+    // Skip bindings seen live or suppressed by Remove when replaying the launch snapshot.
     func hydrate(_ statuses: [HooklinesinkerStatus]) async {
         let hiddenByUser = await MainActor.run {
             Set(statuses.filter { sessionManager.isHiddenFromHydration($0) }.map(\.bindingId))
@@ -438,14 +460,12 @@ actor HookServer {
         guard !terminalSessionID.isEmpty else {
             if status.tmux?.pane?.isEmpty == false {
                 recordHandledLive(status.bindingId)
+                cancelSessionReconciliations(bindingID: status.bindingId)
             }
-            let detachedRowIDs = await detachedTmuxRowIDs(for: status)
-            if detachedRowIDs.isEmpty {
+            if await !removeDetachedTmuxRows(for: status) {
                 await warnOnceAboutEmptySessionID(
                     agent: status.jugglerAgent, cwd: status.session.cwd, remoteHost: status.remoteHost
                 )
-            } else {
-                await removeDetachedTmuxRows(detachedRowIDs)
             }
             return
         }
@@ -457,10 +477,12 @@ actor HookServer {
             // replay, or the stored record would resurrect a session that just went away.
             recordHandledLive(status.bindingId)
             suppressedCodexPermissionBindings.remove(status.bindingId)
+            cancelSessionReconciliations(bindingID: status.bindingId)
             await removeSessionIfCurrent(
                 compositeID: compositeID,
                 incoming: AgentSessionIdentity(agent: status.jugglerAgent, agentSessionID: status.session.id),
-                event: status.event
+                event: status.event,
+                reconciliation: sessionReconciliations[compositeID]?.anchor
             )
             return
         }
@@ -476,54 +498,175 @@ actor HookServer {
             return
         }
 
-        // Claimed before any suspension point, so hydration interleaving with a live event can
-        // never see an unclaimed binding.
         recordHandledLive(status.bindingId)
 
-        let terminalType = status.resolvedTerminalType
-        let detailsChange: DetailsChange? = status.session.id.isEmpty ? nil : .replace(status.sessionDetails)
-        await MainActor.run {
-            logDebug(
-                .hooks,
-                "Status received: \(status.event) from \(status.jugglerAgent) (\(terminalType.displayName))"
-            )
+        let generation = workGeneration
+        let update = await applyStatusOrFindConflict(status, state: state, source: source,
+                                                     canReconcile: loadRunningSessions != nil)
+        guard generation == workGeneration, !Task.isCancelled else { return }
+        switch update {
+        case .applied:
+            scheduleTerminalRefresh(for: status)
+        case let .conflict(anchor):
+            scheduleSessionReconciliation(for: status, anchor: anchor)
+        case .rejected:
+            break
         }
+    }
 
-        let result = await MainActor.run {
-            let before = self.sessionManager.sessions.first(where: { $0.id == compositeID })?.state
-            let accepted = self.sessionManager.addOrUpdateSession(
-                agentSessionID: status.session.id,
-                terminalSessionID: terminalSessionID,
-                tmuxPane: status.tmux?.pane,
-                tmuxSessionName: status.tmux?.sessionName,
-                terminalType: terminalType,
-                agent: status.jugglerAgent,
-                projectPath: status.session.cwd,
-                state: state,
-                event: status.event,
-                gitBranch: status.git?.branch,
-                gitRepoName: status.git?.repo,
-                transcriptPath: status.session.transcriptPath,
-                remoteHost: status.remoteHost,
-                bindingID: status.bindingId,
-                source: source,
-                detailsChange: detailsChange
-            )
-            let after = self.sessionManager.sessions.first(where: { $0.id == compositeID })?.state
-            let enteredState = Self.enteredState(before: before, after: after)
-            if accepted, source == .live, let enteredState {
-                self.notifyOnEntering(enteredState, sessionID: compositeID)
+    @MainActor
+    private func applyStatusOrFindConflict(
+        _ status: HooklinesinkerStatus, state: SessionState, source: StatusSource, canReconcile: Bool
+    ) -> StatusUpdate {
+        logDebug(.hooks, "Status received: \(status.event) from \(status.jugglerAgent) "
+            + "(\(status.resolvedTerminalType.displayName))")
+        if applyRunningStatus(status, state: state, source: source) { return .applied }
+        let identity = AgentSessionIdentity(agent: status.jugglerAgent, agentSessionID: status.session.id)
+        guard canReconcile, source == .live, identity.isPersistent, !status.bindingId.isEmpty,
+              status.remoteHost.nonEmpty == nil,
+              let current = sessionManager.sessions.first(where: { $0.id == status.compositeSessionID }),
+              current.terminalType == status.resolvedTerminalType, current.remoteHost.nonEmpty == nil,
+              !current.bindingTurnObservations.isEmpty
+        else { return .rejected }
+        return .conflict(SessionReconciliationAnchor(
+            row: current,
+            resetGeneration: sessionManager.sessionResetGeneration
+        ))
+    }
+
+    @MainActor
+    private func applyRunningStatus(_ status: HooklinesinkerStatus, state: SessionState, source: StatusSource) -> Bool {
+        let compositeID = status.compositeSessionID
+        let before = sessionManager.sessions.first(where: { $0.id == compositeID })?.state
+        let accepted = sessionManager.addOrUpdateSession(
+            agentSessionID: status.session.id,
+            terminalSessionID: status.terminalSessionID,
+            tmuxPane: status.tmux?.pane.nonEmpty,
+            tmuxSessionName: status.tmux?.sessionName,
+            terminalType: status.resolvedTerminalType,
+            agent: status.jugglerAgent,
+            projectPath: status.session.cwd,
+            state: state,
+            event: status.event,
+            gitBranch: status.git?.branch,
+            gitRepoName: status.git?.repo,
+            transcriptPath: status.session.transcriptPath,
+            remoteHost: status.remoteHost,
+            bindingID: status.bindingId,
+            source: source,
+            detailsChange: status.session.id.isEmpty ? nil : .replace(status.sessionDetails)
+        )
+        if accepted, source == .live {
+            let after = sessionManager.sessions.first(where: { $0.id == compositeID })?.state
+            if let enteredState = Self.enteredState(before: before, after: after) {
+                notifyOnEntering(enteredState, sessionID: compositeID)
             }
-            return accepted
         }
-        guard result else { return }
+        return accepted
+    }
 
+    private func scheduleTerminalRefresh(for status: HooklinesinkerStatus) {
         scheduleTerminalRefresh(
-            terminalSessionID: terminalSessionID,
-            terminalType: terminalType,
+            terminalSessionID: status.terminalSessionID,
+            terminalType: status.resolvedTerminalType,
             remoteHost: status.remoteHost,
             listenSocket: status.terminal?.kittyListenOn
         )
+    }
+
+    private func scheduleSessionReconciliation(for status: HooklinesinkerStatus, anchor: SessionReconciliationAnchor) {
+        guard let loadRunningSessions else { return }
+        let pane = status.compositeSessionID
+        if let pending = sessionReconciliations[pane] {
+            if pending.status.bindingId == status.bindingId, pending.anchor.rowUpdateToken == anchor.rowUpdateToken {
+                if Self.isAtLeastAsRecent(status, as: pending.status) {
+                    sessionReconciliations[pane]?.status = status
+                    sessionReconciliations[pane]?.receivedNewerStatus = true
+                }
+                return
+            }
+            pending.task.cancel()
+        }
+        let requestID = UUID()
+        let task = Task<Void, Never> { [weak self] in
+            await self?.loadSessionSnapshot(pane: pane, requestID: requestID, loadRunningSessions: loadRunningSessions)
+        }
+        sessionReconciliations[pane] = PendingSessionReconciliation(
+            id: requestID, status: status, anchor: anchor, task: task
+        )
+    }
+
+    private func cancelSessionReconciliations(bindingID: String) {
+        let panes = sessionReconciliations.filter { $0.value.status.bindingId == bindingID }.keys
+        for pane in panes {
+            sessionReconciliations.removeValue(forKey: pane)?.task.cancel()
+        }
+    }
+
+    private func loadSessionSnapshot(
+        pane: String, requestID: UUID, loadRunningSessions: @Sendable () async throws -> HooklinesinkerSessions
+    ) async {
+        do {
+            let snapshot = try await loadRunningSessions()
+            guard !Task.isCancelled, sessionReconciliations[pane]?.id == requestID else { return }
+            await enqueue(.reconcileSession(pane: pane, requestID: requestID, snapshot: snapshot))
+            await waitForQueuedRequests()
+        } catch {
+            guard !Task.isCancelled else { return }
+            finishSessionReconciliation(pane: pane, requestID: requestID)
+            let message = logSafe(error.localizedDescription)
+            await MainActor.run { logDebug(.hooks, "Could not reconcile hooklinesinker session: \(message)") }
+        }
+    }
+
+    private func reconcileSession(pane: String, requestID: UUID, snapshot: HooklinesinkerSessions) async {
+        guard let pending = sessionReconciliations[pane], pending.id == requestID else { return }
+        defer { finishSessionReconciliation(pane: pane, requestID: requestID) }
+        guard let status = Self.confirmedStatus(in: snapshot, for: pending.status,
+                                                preferCandidateOnTie: pending.receivedNewerStatus),
+            let state = status.phase.sessionState, !shouldIgnoreCodexPermission(status),
+            await applyReconciledStatus(status, state: state, pending: pending),
+            !Task.isCancelled, !pending.task.isCancelled
+        else { return }
+        scheduleTerminalRefresh(for: status)
+    }
+
+    private func finishSessionReconciliation(pane: String, requestID: UUID) {
+        if sessionReconciliations[pane]?.id == requestID { sessionReconciliations.removeValue(forKey: pane) }
+    }
+
+    private nonisolated static func confirmedStatus(
+        in snapshot: HooklinesinkerSessions, for candidate: HooklinesinkerStatus, preferCandidateOnTie: Bool
+    ) -> HooklinesinkerStatus? {
+        guard snapshot.listsEveryLedgerRecord else { return nil }
+        let contenders = snapshot.statuses.filter {
+            $0.running && $0.resolvedTerminalType == candidate.resolvedTerminalType
+                && $0.compositeSessionID == candidate.compositeSessionID
+        }
+        guard contenders.count == 1, let live = contenders.first, live.remoteHost.nonEmpty == nil,
+              live.bindingId == candidate.bindingId, live.agent == candidate.agent,
+              live.session.id == candidate.session.id
+        else { return nil }
+        if live.observedDate == candidate.observedDate { return preferCandidateOnTie ? candidate : live }
+        return isAtLeastAsRecent(candidate, as: live) ? candidate : live
+    }
+
+    private nonisolated static func isAtLeastAsRecent(
+        _ incoming: HooklinesinkerStatus, as current: HooklinesinkerStatus
+    ) -> Bool {
+        guard let currentDate = current.observedDate else { return true }
+        return incoming.observedDate.map { $0 >= currentDate } ?? false
+    }
+
+    @MainActor
+    private func applyReconciledStatus(_ status: HooklinesinkerStatus, state: SessionState,
+                                       pending: PendingSessionReconciliation) -> Bool {
+        let row = sessionManager.sessions.first { $0.id == status.compositeSessionID }
+        guard !Task.isCancelled, !pending.task.isCancelled,
+              pending.anchor.matches(row, resetGeneration: sessionManager.sessionResetGeneration),
+              !sessionManager.isHiddenFromHydration(status)
+        else { return false }
+        return applyRunningStatus(status, state: state, source: .reconciliation)
     }
 
     nonisolated static func enteredState(before: SessionState?, after: SessionState?) -> SessionState? {
@@ -552,15 +695,18 @@ actor HookServer {
             suppressedCodexPermissionBindings.remove(status.bindingId)
             return false
         }
-        let isRequest = status.event.split(separator: ":").last == "PermissionRequest"
-        guard codexIgnorePermissionEvents,
-              isRequest || suppressedCodexPermissionBindings.contains(status.bindingId)
-        else { return false }
+        guard shouldIgnoreCodexPermission(status) else { return false }
         suppressedCodexPermissionBindings.insert(status.bindingId)
         await MainActor.run {
             logDebug(.hooks, "Ignoring Codex permission event by user preference")
         }
         return true
+    }
+
+    private func shouldIgnoreCodexPermission(_ status: HooklinesinkerStatus) -> Bool {
+        guard status.agent == "codex", status.phase == .permission, codexIgnorePermissionEvents else { return false }
+        return status.event.split(separator: ":").last == "PermissionRequest"
+            || suppressedCodexPermissionBindings.contains(status.bindingId)
     }
 
     private func handleUnifiedHookEvent(_ payload: UnifiedHookPayload) async {
@@ -757,7 +903,8 @@ actor HookServer {
     private func removeSessionIfCurrent(
         compositeID: String,
         incoming: AgentSessionIdentity,
-        event: String
+        event: String,
+        reconciliation: SessionReconciliationAnchor? = nil
     ) {
         let current = sessionManager.sessions.first { $0.id == compositeID }
         if let currentIdentity = current?.agentSessionIdentity,
@@ -770,6 +917,7 @@ actor HookServer {
             )
             return
         }
+        if let current { reconciliation?.rowDidEnd(current) }
         sessionManager.removeSession(sessionID: compositeID)
     }
 
@@ -860,14 +1008,24 @@ actor HookServer {
                 discoverKittySocket: true
             )
         case "session_terminated":
-            await MainActor.run {
-                self.sessionManager.removeSessionsByTerminalID(payload.windowID)
-            }
+            await terminalDidClose(payload.windowID, terminalType: .kitty)
         default:
             await MainActor.run {
                 logDebug(.kitty, "Unknown kitty event: \(payload.event)")
             }
         }
+    }
+
+    func terminalDidClose(_ terminalSessionID: String, terminalType: TerminalType) async {
+        guard !terminalSessionID.isEmpty else { return }
+        let panes = sessionReconciliations.filter {
+            $0.value.status.resolvedTerminalType == terminalType
+                && Session.matchesTerminalID($0.value.status.terminalSessionID, reportedID: terminalSessionID)
+        }.keys
+        for pane in panes {
+            sessionReconciliations.removeValue(forKey: pane)?.task.cancel()
+        }
+        await sessionManager.removeSessionsByTerminalID(terminalSessionID)
     }
 }
 
@@ -933,6 +1091,7 @@ struct RoutedHTTPRequest: Sendable {
 
 enum HookServerRequestAction: Sendable {
     case status(HooklinesinkerStatus)
+    case reconcileSession(pane: String, requestID: UUID, snapshot: HooklinesinkerSessions)
     case hook(UnifiedHookPayload)
     case kittyEvent(KittyEventPayload)
     case invalidHook(String)
@@ -946,6 +1105,41 @@ private struct TerminalRefreshRequest: Sendable {
     let remoteHost: String?
     let listenSocket: String?
     let discoverKittySocket: Bool
+}
+
+private enum StatusUpdate: Sendable {
+    case applied
+    case rejected
+    case conflict(SessionReconciliationAnchor)
+}
+
+private struct PendingSessionReconciliation: Sendable {
+    let id: UUID
+    var status: HooklinesinkerStatus
+    var receivedNewerStatus = false
+    let anchor: SessionReconciliationAnchor
+    let task: Task<Void, Never>
+}
+
+@MainActor
+private final class SessionReconciliationAnchor {
+    nonisolated let rowUpdateToken: UUID
+    private let resetGeneration: Int
+    private var rowEnded = false
+
+    init(row: Session, resetGeneration: Int) {
+        rowUpdateToken = row.hookUpdateToken
+        self.resetGeneration = resetGeneration
+    }
+
+    func matches(_ row: Session?, resetGeneration: Int) -> Bool {
+        guard self.resetGeneration == resetGeneration else { return false }
+        return rowEnded ? row == nil : row?.hookUpdateToken == rowUpdateToken
+    }
+
+    func rowDidEnd(_ row: Session) {
+        if row.hookUpdateToken == rowUpdateToken { rowEnded = true }
+    }
 }
 
 // MARK: - Unified Hook Payload

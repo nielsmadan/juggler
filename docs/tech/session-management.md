@@ -35,7 +35,7 @@ struct Session: Identifiable, Codable, Equatable {
     var id: String { ... }           // Computed: "\(terminalSessionID):\(tmuxPane)" or terminalSessionID
     let terminalType: TerminalType   // .iterm2, .kitty, .wezterm
     var agent: String                // "claude-code", "opencode", "codex", "pi", or "antigravity"
-    let projectPath: String          // Working directory
+    var projectPath: String          // Working directory
     var terminalTabName: String?     // Tab name from terminal
     var terminalWindowName: String?  // Window name
     var tmuxSessionName: String?     // tmux session name
@@ -64,9 +64,9 @@ loads that conversation's own stored note (or no note) instead of inheriting the
 Custom names follow the same rules, stored by `SessionNameStore` under the same key and applied to every row of
 the conversation.
 
-Conversation ownership changes only on agent-specific start or prompt events. Later lifecycle events from a previous
-conversation are ignored instead of replacing the pane's current identity or state. Removal events compare the agent
-namespace and, when supplied, the agent session ID before deleting the row.
+Agent-specific start and prompt events establish conversation ownership. A later hook can also establish ownership
+when [ledger reconciliation](hooks.md#recovering-a-missed-conversation-start) confirms the handoff. Removal events
+compare the agent namespace and, when supplied, the agent session ID before deleting the row.
 
 The store decodes the complete `UserDefaults` collection once at initialization and serves subsequent reads from an
 in-memory dictionary. Each note change or clear synchronously rewrites the complete collection, sorted by agent and
@@ -91,8 +91,8 @@ conversation in the same pane loads its own disposition, never the old conversat
 Until a stable nonempty conversation identity arrives, choices remain on the live row. Per-field transient
 overrides distinguish explicit Unhide/Reactivate from untouched state. Filling the missing identity applies
 those overrides over the stored disposition, persists the reconciled result and synchronizes duplicate rows.
-A stable identity replacement instead loads the replacement's stored intent and clears old deferred work and
-details. Stale non-establishing events cannot replace ownership.
+A stable identity replacement loads the replacement's stored intent and clears deferred work from the previous
+conversation. The row takes its working directory, Git metadata, and session details from the replacement hook.
 
 The `sessionDispositions` UserDefaults data contains a version-1 envelope of records. Writes sort records by
 agent/session ID and JSON keys for deterministic encoding. Decoding skips malformed records and invalid keys;

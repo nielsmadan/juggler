@@ -232,16 +232,19 @@ struct HooklinesinkerClient: Sendable {
         await (try? hookStatus(agent: agent))?.state == .installed
     }
 
-    // MARK: - Session hydration
+    // MARK: - Session ledger
 
-    func sessions() async throws -> HooklinesinkerSessions {
-        let (_, root) = try await envelope(["sessions", "--json"])
+    func sessions(timeout: Duration? = nil) async throws -> HooklinesinkerSessions {
+        let (command, root) = try await envelope(["sessions", "--json"], timeout: timeout)
 
-        let raw = root["sessions"] as? [[String: Any]] ?? []
+        guard let raw = root["sessions"] as? [Any] else {
+            throw HooklinesinkerClientError.malformedOutput(command: command, detail: "missing sessions array")
+        }
         var statuses: [HooklinesinkerStatus] = []
         var skipped = 0
-        for record in raw {
-            guard record["protocol"] as? Int == HooklinesinkerStatus.supportedProtocol,
+        for value in raw {
+            guard let record = value as? [String: Any],
+                  record["protocol"] as? Int == HooklinesinkerStatus.supportedProtocol,
                   let data = try? JSONSerialization.data(withJSONObject: record),
                   let status = try? JSONDecoder().decode(HooklinesinkerStatus.self, from: data) else {
                 skipped += 1

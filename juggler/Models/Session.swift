@@ -55,6 +55,7 @@ nonisolated enum DetailsChange: Sendable {
 nonisolated enum StatusSource: Sendable {
     case live
     case hydration
+    case reconciliation
 }
 
 extension String? {
@@ -78,7 +79,7 @@ struct Session: Identifiable, Codable, Equatable {
 
     let terminalType: TerminalType
     var agent: String
-    let projectPath: String
+    var projectPath: String
     var terminalTabName: String?
     var terminalWindowName: String?
     var tmuxSessionName: String?
@@ -110,6 +111,7 @@ struct Session: Identifiable, Codable, Equatable {
     var isCycleEligible: Bool { state.isIncludedInCycle && !isHidden }
     var notificationToken = UUID()
     var automationToken = UUID()
+    var hookUpdateToken = UUID()
     var wasAwaitingUserBeforeBackburner: Bool { disposition.backburner?.wasAwaitingUser ?? false }
 
     var hooklinesinkerBindingIDs: Set<String> = []
@@ -242,6 +244,10 @@ struct Session: Identifiable, Codable, Equatable {
 }
 
 extension Session {
+    nonisolated static func matchesTerminalID(_ terminalID: String, reportedID: String) -> Bool {
+        terminalID == reportedID || terminalID.hasSuffix(":\(reportedID)")
+    }
+
     var agentSessionIdentity: AgentSessionIdentity {
         AgentSessionIdentity(agent: agent, agentSessionID: agentSessionID)
     }

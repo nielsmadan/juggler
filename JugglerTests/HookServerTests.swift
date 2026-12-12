@@ -1263,8 +1263,6 @@ struct HookServerTests {
     }
 }
 
-/// Protocol-v1 status ingress. `/hook` is shared with the legacy `UnifiedHookPayload` route,
-/// discriminated by the JSON `protocol` field, and never consults `HookEventMapper`.
 @Suite("HookServer — protocol-v1 status")
 struct HookServerStatusTests {
     private actor TerminalInfoBridge: TerminalBridge {
@@ -1537,6 +1535,211 @@ struct HookServerStatusTests {
 
         #expect(manager.sessions.count == 1)
         #expect(manager.sessions[0].agentSessionID == "thread-2")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func newConversationInAReusedPaneRefreshesProjectMetadata(hasGit: Bool) async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager)
+        await server.handleStatusForTesting(Self.previousConversation)
+
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "new-binding", sessionID: "current", cwd: "/new/project",
+            gitBranch: hasGit ? "main" : nil, gitRepo: hasGit ? "new" : nil
+        ))
+
+        let row = try #require(manager.sessions.first)
+        #expect(row.agentSessionID == "current")
+        #expect(row.projectPath == "/new/project")
+        #expect(row.gitBranch == (hasGit ? "main" : nil))
+        #expect(row.gitRepoName == (hasGit ? "new" : nil))
+        #expect(row.transcriptPath == nil)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func loneLiveBindingRecoversAMissedStart(oldConversationEndsDuringRead: Bool) async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.nameStore.setName("Previous title", for: .init(agent: "claude-code", agentSessionID: "previous"))
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([Self.currentConversationStop]))
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(Self.previousConversation)
+        #expect(manager.sessions.first?.customName == "Previous title")
+
+        let request = HTTPRequest(method: "POST", path: "/hook", body: Self.currentConversationStop)
+        await server.acknowledge(request) { _ in }
+        await server.acknowledge(request) { _ in }
+        await server.waitForQueuedRequests()
+        #expect(manager.sessions.map(\.agentSessionID) == ["previous"])
+        if oldConversationEndsDuringRead {
+            await server.handleStatusForTesting(Self.previousConversationEnd)
+            #expect(manager.sessions.isEmpty)
+        }
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+        #expect(await ledger.reads == 1)
+
+        await server.handleStatusForTesting(Self.previousConversationEnd)
+        #expect(manager.sessions.map(\.agentSessionID) == ["current"])
+        let row = try #require(manager.sessions.first)
+        #expect(row.title(for: .agentTitle) == "Current title")
+        #expect(row.projectPath == "/new/project")
+        #expect(row.state == .idle)
+    }
+
+    @Test @MainActor func reconciliationLeavesAConversationThatStartedDuringTheReadInPlace() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([Self.currentConversationStop]))
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(Self.previousConversation)
+        await server.handleStatusForTesting(Self.currentConversationStop)
+
+        await server.handleStatusForTesting(TestFixtures.statusJSON(bindingId: "later-binding", sessionID: "later"))
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.map(\.agentSessionID) == ["later"])
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func reconciliationKeepsTheFinalStatusWithinTheSameSecond(stopArrivesLive: Bool) async throws {
+        let working = TestFixtures.statusJSON(
+            bindingId: "new-binding", event: "PreToolUse", phase: "working",
+            observedAt: "2026-09-04T12:01:00Z", sessionID: "current"
+        )
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([
+            stopArrivesLive ? working : Self.currentConversationStop
+        ]))
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(Self.previousConversation)
+        await server.handleStatusForTesting(working)
+        if stopArrivesLive {
+            let stop = HTTPRequest(method: "POST", path: "/hook", body: Self.currentConversationStop)
+            await server.acknowledge(stop) { _ in }
+            await server.waitForQueuedRequests()
+        }
+
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(await ledger.reads == 1)
+        #expect(manager.sessions.map(\.agentSessionID) == ["current"])
+        #expect(manager.sessions.first?.state == .idle)
+    }
+
+    @Test @MainActor func anotherConflictRetriesWithTheUpdatedRow() async throws {
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([Self.currentConversationStop]))
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(Self.previousConversation)
+        await server.handleStatusForTesting(Self.currentConversationStop)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "old-binding", event: "PostToolUse", phase: "working", sessionID: "previous"
+        ))
+
+        await server.handleStatusForTesting(Self.currentConversationStop)
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.map(\.agentSessionID) == ["current"])
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func onlyTheMatchingTerminalCloseCancelsRecovery(closesTarget: Bool) async throws {
+        let terminal = "w0t0p0:pane-uuid"
+        let previous = TestFixtures.statusJSON(
+            bindingId: "old-binding", sessionID: "previous", terminalSessionID: terminal
+        )
+        let current = TestFixtures.statusJSON(
+            bindingId: "new-binding", event: "Stop", sessionID: "current", terminalSessionID: terminal
+        )
+        let previousEnd = TestFixtures.statusJSON(
+            bindingId: "old-binding", event: "SessionEnd", running: false,
+            sessionID: "previous", terminalSessionID: terminal
+        )
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([current]))
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(previous)
+        await server.handleStatusForTesting(current)
+        await server.handleStatusForTesting(previousEnd)
+
+        await server.terminalDidClose(closesTarget ? "pane-uuid" : "other-pane", terminalType: .iterm2)
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.map(\.agentSessionID) == (closesTarget ? [] : ["current"]))
+    }
+
+    @Test @MainActor func reconciliationDoesNotRepublishASessionAfterReset() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([Self.currentConversationStop]))
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(Self.previousConversation)
+        await server.handleStatusForTesting(Self.currentConversationStop)
+        await server.handleStatusForTesting(Self.previousConversationEnd)
+
+        manager.completeSessionReset()
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.isEmpty)
+    }
+
+    @Test(arguments: ["ambiguous", "partial", "different-binding"])
+    @MainActor func reconciliationRequiresAnUnambiguousCompleteSnapshot(snapshotKind: String) async throws {
+        let snapshot = switch snapshotKind {
+        case "ambiguous": try Self.snapshot([Self.previousConversation, Self.currentConversationStop])
+        case "partial": try Self.snapshot([Self.currentConversationStop], skipped: 1)
+        default: try Self.snapshot([TestFixtures.statusJSON(bindingId: "other-binding", sessionID: "current")])
+        }
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { snapshot })
+        await server.handleStatusForTesting(Self.previousConversation)
+
+        await server.handleStatusForTesting(Self.currentConversationStop)
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.map(\.agentSessionID) == ["previous"])
+        #expect(manager.sessions.first?.projectPath == "/old/project")
+    }
+
+    private static let previousConversation = TestFixtures.statusJSON(
+        bindingId: "old-binding", phase: "working", sessionID: "previous", cwd: "/old/project",
+        transcriptPath: "/old/transcript", gitBranch: "topic", gitRepo: "old"
+    )
+
+    private static let previousConversationEnd = TestFixtures.statusJSON(
+        bindingId: "old-binding", event: "SessionEnd", running: false, sessionID: "previous"
+    )
+
+    private static let currentConversationStop = TestFixtures.statusJSON(
+        bindingId: "new-binding", event: "Stop", observedAt: "2026-09-04T12:01:00Z", sessionID: "current",
+        cwd: "/new/project", sessionExtras: #", "title":"Current title""#
+    )
+
+    private static func snapshot(_ bodies: [String], skipped: Int = 0) throws -> HooklinesinkerSessions {
+        try HooklinesinkerSessions(statuses: decodeAll(bodies), skippedRecordCount: skipped, problems: [])
+    }
+
+    private actor BlockingSessionLedger {
+        private let snapshot: HooklinesinkerSessions
+        private let releaseGate = AsyncStream<Void>.makeStream()
+        private(set) var reads = 0
+
+        init(snapshot: HooklinesinkerSessions) {
+            self.snapshot = snapshot
+        }
+
+        func load() async -> HooklinesinkerSessions {
+            reads += 1
+            for await _ in releaseGate.stream {}
+            return snapshot
+        }
+
+        func release() {
+            releaseGate.continuation.finish()
+        }
     }
 
     @Test @MainActor func statusWithoutATerminalSessionIDIsDropped() async {
@@ -1861,6 +2064,35 @@ struct HookServerStatusTests {
                 UserDefaults.standard.set(previous, forKey: key)
             } else {
                 UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        @Test @MainActor func reconciliationPreservesSuppressionFromALaterPermissionRequest() async throws {
+            let working = TestFixtures.statusJSON(
+                bindingId: "new-binding", agent: "codex", event: "PreToolUse", phase: "working", sessionID: "current"
+            )
+            let ledger = try BlockingSessionLedger(snapshot: HookServerStatusTests.snapshot([working]))
+            await Self.withCodexIgnorePermissionEvents(true) {
+                let manager = TestFixtures.isolatedSessionManager()
+                let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+                await server.handleStatusForTesting(TestFixtures.statusJSON(
+                    bindingId: "old-binding", agent: "codex", phase: "working", sessionID: "previous"
+                ))
+                await server.handleStatusForTesting(working)
+                await server.handleStatusForTesting(TestFixtures.statusJSON(
+                    bindingId: "new-binding", agent: "codex", event: "PermissionRequest",
+                    phase: "permission", sessionID: "current"
+                ))
+                await ledger.release()
+                await server.waitForSessionReconciliations()
+
+                await server.handleStatusForTesting(TestFixtures.statusJSON(
+                    bindingId: "new-binding", agent: "codex", event: "child:PreToolUse",
+                    phase: "permission", sessionID: "current"
+                ))
+
+                #expect(manager.sessions.map(\.agentSessionID) == ["current"])
+                #expect(manager.sessions.first?.state == .working)
             }
         }
 

@@ -78,7 +78,8 @@ enum SessionIdentityTransition: Equatable {
     static func resolve(
         current: AgentSessionIdentity,
         incoming: AgentSessionIdentity,
-        event: String?
+        event: String?,
+        source: StatusSource = .live
     ) -> Self {
         if current == incoming || (current.agent == incoming.agent && incoming.agentSessionID.isEmpty) {
             return .unchanged
@@ -86,9 +87,9 @@ enum SessionIdentityTransition: Equatable {
         if current.agent == incoming.agent, !current.isPersistent, incoming.isPersistent {
             return .filledMissing(previous: current, current: incoming)
         }
-        let establishesIdentity = event.map {
+        let establishesIdentity = source == .reconciliation || (event.map {
             HookEventMapper.establishesSessionIdentity(event: $0, agent: incoming.agent)
-        } ?? true
+        } ?? true)
         return establishesIdentity ? .replaced(previous: current, current: incoming) : .rejected
     }
 }

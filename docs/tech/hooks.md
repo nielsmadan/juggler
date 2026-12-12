@@ -69,9 +69,9 @@ Notes that matter when reading Juggler's code:
 - `cwd` sits on `session`, not on `terminal` — the opposite of the legacy payload.
 - The wire agent is `claude`; `HooklinesinkerStatus.jugglerAgent` maps it to Juggler's
   long-standing `claude-code`, so stats keys and display names are unchanged.
-- `phase` is the state directly (`idle`/`working`/`permission`/`compacting`), so the v1 path
-  never touches `HookEventMapper`. An unrecognized phase decodes as `unknown` and is logged and
-  ignored rather than failing the record.
+- `phase` maps directly to `idle`, `working`, `permission`, or `compacting`. `HookEventMapper`
+  classifies event names for identity changes and turn handling. An unrecognized phase decodes
+  as `unknown` and Juggler logs and skips the update.
 - Sessions are keyed by `compositeSessionID` = `terminalSessionID[:tmuxPane]`, rebuilt from
   `terminal`/`tmux`. `bindingId` is hooklinesinker's own key and is what startup hydration
   dedupes on.
@@ -146,6 +146,18 @@ recreate it anyway.
 Remove/`HiddenBindingStore` is independent of durable Hide/`SessionDispositionStore`. New activity clears a
 binding's removal suppression but does not unhide its conversation. The durable disposition follows
 `(agent, agentSessionID)`, including another binding or pane for that same conversation.
+
+### Recovering a missed conversation start
+
+When a live status for a different conversation conflicts with a tracked local binding, `HookServer` checks
+`sessions --json` in the background. Recovery requires a complete response that lists the incoming binding as the
+only live claimant for the same terminal and tmux pane. Repeated statuses for that binding share the pending check.
+
+A newer update to the current row invalidates its check, and a later conflict starts a fresh read. Ending or
+detaching the incoming binding, closing its terminal, or resetting sessions also invalidates recovery. An end for
+the old conversation can leave the pane vacant while recovery finishes. The result joins the hook event queue
+before it updates the row, so earlier queued live hooks are processed first. The recovered row follows the same
+disposition and notification rules as launch hydration.
 
 ### Reset Sessions
 

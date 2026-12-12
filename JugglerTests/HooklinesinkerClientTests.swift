@@ -219,19 +219,20 @@ struct HooklinesinkerClientTests {
         #expect(line.contains("] hooklinesinker reported: sink juggler failed: connection refused"))
     }
 
-    @Test func sessionsReturnsOnlyProtocolOneRecords() async throws {
+    @Test func sessionsRetainsReadableProtocolOneRecords() async throws {
         let future = TestFixtures.statusJSON(bindingId: "future")
             .replacingOccurrences(of: "\"protocol\":1", with: "\"protocol\":2")
         let stub = try HooklinesinkerStub.make(stdout: TestFixtures.sessionsEnvelope([
             TestFixtures.statusJSON(bindingId: "current"),
-            future
+            future,
+            "null"
         ]))
         defer { stub.remove() }
 
         let sessions = try await stub.client.sessions()
 
         #expect(sessions.statuses.map(\.bindingId) == ["current"])
-        #expect(sessions.skippedRecordCount == 1)
+        #expect(sessions.skippedRecordCount == 2)
     }
 
     @Test func sessionsRejectsAnUnsupportedEnvelopeProtocol() async throws {
