@@ -15,7 +15,7 @@ set -e
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-HLS_VERSION="${HOOKLINESINKER_VERSION:-v1.5.2}"
+HLS_VERSION="${HOOKLINESINKER_VERSION:-v1.6.0}"
 HLS_BASE="${HOOKLINESINKER_BASE_URL:-https://github.com/nielsmadan/hooklinesinker/releases/download/$HLS_VERSION}"
 SINK="${JUGGLER_SINK:-http://127.0.0.1:7483/hook}"
 
