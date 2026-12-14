@@ -29,6 +29,15 @@
       }
     },
     {
+      "identity" : "swift-toml-edit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/akira-toriyama/swift-toml-edit",
+      "state" : {
+        "revision" : "70a467178aa80981362b215df043ffa5f3236488",
+        "version" : "3.0.1"
+      }
+    },
+    {
       "identity" : "tomlkit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/LebJe/TOMLKit",
