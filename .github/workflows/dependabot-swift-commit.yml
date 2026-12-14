@@ -1,0 +1,85 @@
+name: Commit Dependabot Swift lockfile
+
+on:
+  workflow_run:
+    workflows: [Resolve Dependabot Swift packages]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  commit:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/swift/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.update.outputs.commit }}
+    steps:
+      - name: Commit the lockfile
+        id: update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESOLVER_RUN: ${{ github.event.workflow_run.id }}
+          ARTIFACT: swiftpm-lockfile-${{ github.event.workflow_run.run_attempt }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          LOCKFILE: Juggler.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RESOLVER_RUN/artifacts" \
+            --raw-field name="$ARTIFACT" --jq '.artifacts[] | select(.expired == false) | .name')
+          if [[ "$artifacts" != "$ARTIFACT" ]]; then
+            echo 'The resolver supplied no updated lockfile.'
+            exit 0
+          fi
+
+          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main --head "$HEAD_REF" \
+            --json author,headRefOid,isCrossRepository)
+          if ! jq -e --arg sha "$HEAD_SHA" 'any(.[];
+            .headRefOid == $sha and .isCrossRepository == false and .author.is_bot and
+            (.author.login == "app/dependabot" or .author.login == "dependabot[bot]"))' <<< "$prs" >/dev/null; then
+            echo 'The Dependabot PR has moved or closed.'
+            exit 0
+          fi
+
+          artifact_dir="$RUNNER_TEMP/swiftpm-lockfile"
+          gh run download "$RESOLVER_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$artifact_dir"
+          resolved="$artifact_dir/Package.resolved"
+          jq -e 'type == "object" and (.pins | type == "array")' "$resolved" >/dev/null
+
+          result=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$HEAD_REF" --arg sha "$HEAD_SHA" \
+            --arg path "$LOCKFILE" --rawfile contents "$resolved" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $sha,
+                message: {headline: "chore: resolve swift package dependencies [dependabot skip]"},
+                fileChanges: {additions: [{path: $path, contents: ($contents | @base64)}]}
+              }}
+            }' | gh api graphql --input -)
+          commit=$(jq -er '.data.createCommitOnBranch.commit.oid' <<< "$result")
+          echo "Committed the SwiftPM lockfile at $commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  run-ci:
+    needs: commit
+    if: needs.commit.outputs.commit != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run CI on the updated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"

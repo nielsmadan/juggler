@@ -70,6 +70,12 @@ file list.
 - [ShortcutKit](https://github.com/nielsmadan/ShortcutKit) - Shortcut registry, global activation, and UI
 - [Sparkle](https://github.com/sparkle-project/Sparkle) - Auto-updates
 
+For Swift Dependabot PRs, a read-only macOS job resolves the PR head with Xcode. If
+`Package.resolved` changes, a separate `workflow_run` job checks that the Dependabot PR still
+points at that head and commits the resolved file there. The commit includes `[dependabot skip]`
+so Dependabot can replace it during a rebase. The workflow dispatches CI for the updated branch.
+Run `just resolve-deps` to regenerate the same lockfile locally.
+
 **Built-in Frameworks:**
 - SwiftUI, Network, UserNotifications, ServiceManagement
 
@@ -103,7 +109,7 @@ transient intent, generation-bound activation/notification checks and conservati
 | App Lifecycle | NSStatusItem + NSPopover | Managed by StatusBarManager; SwiftUI Window scenes for the monitor, onboarding and About; an AppKit window for Settings. WindowManager opens and closes the monitor and Settings and owns the Dock icon policy |
 | macOS Target | 15+ | `@Observable` (14), `defaultLaunchBehavior` (15) |
 | Build Layout | `JugglerCore` static library + launcher app target | Unit tests run hostless, so they never launch Juggler and run inside sandboxes; see [macOS Build Toolchain](../reference/macos-build-toolchain.md) |
-| Shortcuts | ShortcutKit 0.8.0 | Shared registry, per-activation local handlers, Carbon activation, recorder UI and conflicts |
+| Shortcuts | ShortcutKit | Shared registry, per-activation local handlers, Carbon activation, recorder UI and conflicts |
 | Auto-Updates | Sparkle | Industry standard for non-App Store apps |
 | Hook Server | HTTP localhost:7483 | Debuggable with curl, future remote support |
 | iTerm2 Integration | Persistent Python daemon | Fast (~50ms vs ~1000ms per-command) |

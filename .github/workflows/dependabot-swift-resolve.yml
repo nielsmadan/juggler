@@ -1,0 +1,52 @@
+name: Resolve Dependabot Swift packages
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Juggler.xcodeproj/project.pbxproj
+      - Juggler.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-swift-resolve-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  LOCKFILE: Juggler.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+jobs:
+  resolve:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/swift/')
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Resolve Swift packages with Xcode
+        run: xcodebuild -resolvePackageDependencies -project Juggler.xcodeproj -scheme Juggler
+
+      - name: Check for lockfile changes
+        id: lockfile
+        shell: bash
+        run: |
+          changes=$(git diff --name-only -- "$LOCKFILE")
+          if [[ -n "$changes" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the resolved lockfile
+        if: steps.lockfile.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: swiftpm-lockfile-${{ github.run_attempt }}
+          path: ${{ env.LOCKFILE }}
+          if-no-files-found: error
