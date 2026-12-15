@@ -1252,7 +1252,7 @@ struct SSHSettingsView: View {
     }
 
     // `just release` sets this to the release commit's parent, whose installer is identical.
-    private static let installRevision = "32bc37df0100201c8b0579ac68f495488b5d63e2"
+    private static let installRevision = "d40b9ca3e2d4d4332f39f24c0ea088c17ba6a9e5"
     private var installOneLiner: String {
         RemoteSetupSnippets.installOneLiner(
             revision: Self.installRevision,
