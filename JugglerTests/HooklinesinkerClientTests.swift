@@ -181,6 +181,23 @@ struct HooklinesinkerClientTests {
         }
     }
 
+    @Test func startupCommandsReturnAfterTheirDeadline() async throws {
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+        try "#!/bin/sh\nexec /bin/sleep 1\n".write(
+            toFile: stub.client.bundledExecutablePath, atomically: false, encoding: .utf8
+        )
+        let timeout: Duration = .milliseconds(100)
+
+        let registration = await stub.client.installConsumer(timeout: timeout)
+        #expect(registration.failureMessage == "Timed out waiting for hooklinesinker.")
+        await #expect(throws: HooklinesinkerClientError.commandFailed(
+            command: "sessions --json", status: -1, standardError: "Timed out waiting for hooklinesinker."
+        )) {
+            try await stub.client.sessions(timeout: timeout)
+        }
+    }
+
     @Test func hookStatusRejectsAnUnsupportedProtocol() async throws {
         let stub = try HooklinesinkerStub.make(
             stdout: #"{"protocol":2,"agent":"claude","state":"installed","path":"/p","entries":[]}"#

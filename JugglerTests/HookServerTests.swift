@@ -113,7 +113,7 @@ struct HookServerTests {
     // MARK: - HTTPResponse.serialize Tests
 
     @Test func serialize_200OK() {
-        let response = HTTPResponse(status: 200, body: "{\"status\":\"ok\"}")
+        let response = HTTPResponse(status: .ok, body: "{\"status\":\"ok\"}")
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 
@@ -123,7 +123,7 @@ struct HookServerTests {
     }
 
     @Test func serialize_404NotFound() {
-        let response = HTTPResponse(status: 404, body: "{}")
+        let response = HTTPResponse(status: .notFound, body: "{}")
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 
@@ -131,7 +131,7 @@ struct HookServerTests {
     }
 
     @Test func serialize_405MethodNotAllowed() {
-        let response = HTTPResponse(status: 405, body: "{}")
+        let response = HTTPResponse(status: .methodNotAllowed, body: "{}")
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 
@@ -140,7 +140,7 @@ struct HookServerTests {
 
     @Test func serialize_bodyContentLengthMatchesUTF8() {
         let body = "{\"message\":\"hello world\"}"
-        let response = HTTPResponse(status: 200, body: body)
+        let response = HTTPResponse(status: .ok, body: body)
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 
@@ -425,24 +425,17 @@ struct HookServerTests {
     // MARK: - HTTPResponse Status Text Tests
 
     @Test func serialize_400BadRequest() {
-        let response = HTTPResponse(status: 400, body: "{}")
+        let response = HTTPResponse(status: .badRequest, body: "{}")
         let string = String(bytes: response.serialize(), encoding: .utf8) ?? ""
 
         #expect(string.contains("HTTP/1.1 400 Bad Request"))
     }
 
-    @Test func serialize_500_usesDefaultErrorText() {
-        let response = HTTPResponse(status: 500, body: "{}")
+    @Test func serialize_500InternalServerError() {
+        let response = HTTPResponse(status: .internalServerError, body: "{}")
         let string = String(bytes: response.serialize(), encoding: .utf8) ?? ""
 
-        #expect(string.contains("HTTP/1.1 500 Error"))
-    }
-
-    @Test func serialize_unknownStatusCode_usesError() {
-        let response = HTTPResponse(status: 418, body: "{}")
-        let string = String(bytes: response.serialize(), encoding: .utf8) ?? ""
-
-        #expect(string.contains("HTTP/1.1 418 Error"))
+        #expect(string.contains("HTTP/1.1 500 Internal Server Error"))
     }
 
     // MARK: - Additional Payload Edge Cases
@@ -533,7 +526,7 @@ struct HookServerTests {
 
     @Test func serialize_contentLengthMatchesUnicodeBody() {
         let body = "{\"name\":\"日本語\"}"
-        let response = HTTPResponse(status: 200, body: body)
+        let response = HTTPResponse(status: .ok, body: body)
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 
@@ -541,7 +534,7 @@ struct HookServerTests {
     }
 
     @Test func serialize_emptyBody() {
-        let response = HTTPResponse(status: 200, body: "")
+        let response = HTTPResponse(status: .ok, body: "")
         let data = response.serialize()
         let string = String(bytes: data, encoding: .utf8) ?? ""
 

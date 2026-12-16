@@ -238,8 +238,8 @@ struct AutomaticActivationRaceTests {
                 state: .idle, event: "SessionStart"
             )
         default:
-            manager.updateSessionState(terminalSessionID: "target", state: .working)
-            manager.updateSessionState(terminalSessionID: "target", state: .idle)
+            manager.updateSessionState(sessionID: "target", state: .working)
+            manager.updateSessionState(sessionID: "target", state: .idle)
         }
         #expect(manager.isValidAutomaticActivation(request))
         #expect(manager.sessions.first { $0.id == "target" }?.isCycleEligible == true)
@@ -262,7 +262,7 @@ struct AutomaticActivationRaceTests {
         let recorder = AutomaticRequestRecorder()
         let observer = recorder.observe(.shouldAutoRestart)
         defer { NotificationCenter.default.removeObserver(observer) }
-        manager.updateSessionState(terminalSessionID: "source", state: .idle)
+        manager.updateSessionState(sessionID: "source", state: .idle)
         let request = try #require(recorder.requests.first)
         let gate = AutomaticBridgeLookupGate()
         let registry = TerminalBridgeRegistry(beforeLookup: { await gate.pauseOnce() })
@@ -316,7 +316,7 @@ struct AutomaticActivationRaceTests {
         let recorder = AutomaticRequestRecorder()
         let observer = recorder.observe(.shouldAutoAdvance)
         defer { NotificationCenter.default.removeObserver(observer) }
-        manager.updateSessionState(terminalSessionID: "source", state: .working)
+        manager.updateSessionState(sessionID: "source", state: .working)
         return try #require(recorder.requests.first)
     }
 
@@ -332,7 +332,7 @@ struct AutomaticActivationRaceTests {
                 terminalSessionID: "target", projectPath: "/test", state: .idle, event: "SessionStart"
             )
             manager.updateFocusedSession(terminalSessionID: "other")
-            manager.updateSessionState(terminalSessionID: "other", state: .working)
+            manager.updateSessionState(sessionID: "other", state: .working)
             #expect(manager.focusedSessionID == "other")
             #expect(manager.lastActiveSessionID == "other")
         case .clearedFocus:
@@ -341,8 +341,8 @@ struct AutomaticActivationRaceTests {
             manager.setSessionHidden(sessionID: "target", isHidden: true)
             manager.setSessionHidden(sessionID: "target", isHidden: false)
         case .newerAnchor, .newerAnchorThenExpectedFocus:
-            manager.updateSessionState(terminalSessionID: "source", state: .idle)
-            manager.updateSessionState(terminalSessionID: "source", state: .working)
+            manager.updateSessionState(sessionID: "source", state: .idle)
+            manager.updateSessionState(sessionID: "source", state: .working)
             #expect(manager.lastActiveSessionID == "source")
             if invalidation == .newerAnchorThenExpectedFocus {
                 manager.updateFocusedSession(terminalSessionID: "target")
@@ -351,7 +351,7 @@ struct AutomaticActivationRaceTests {
         case .newerLifetime:
             manager.beginActivation(targetSessionID: "other")
             manager.updateFocusedSession(terminalSessionID: "other")
-            manager.updateSessionState(terminalSessionID: "other", state: .working)
+            manager.updateSessionState(sessionID: "other", state: .working)
             #expect(manager.lastActiveSessionID == "other")
         }
     }
@@ -359,12 +359,12 @@ struct AutomaticActivationRaceTests {
     private func invalidate(_ invalidation: Invalidation, manager: SessionManager) {
         switch invalidation {
         case .idle:
-            manager.updateSessionState(terminalSessionID: "source", state: .idle)
+            manager.updateSessionState(sessionID: "source", state: .idle)
         case .backburner:
             manager.backburnerSession(terminalSessionID: "source")
         case .stateRoundTrip:
-            manager.updateSessionState(terminalSessionID: "source", state: .idle)
-            manager.updateSessionState(terminalSessionID: "source", state: .working)
+            manager.updateSessionState(sessionID: "source", state: .idle)
+            manager.updateSessionState(sessionID: "source", state: .working)
         case .focus:
             manager.updateFocusedSession(terminalSessionID: "other")
         case .focusRoundTrip:

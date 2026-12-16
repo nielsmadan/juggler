@@ -121,6 +121,10 @@ Settings, the replay is skipped and those sessions appear on their next hook eve
 that startup window are skipped, so nothing is doubled and a session that ended between the
 snapshot and the replay is not resurrected.
 
+Startup consumer registration and the ledger read each have a 15-second timeout. The
+[scripting listener](scripting.md) accepts commands once launch hydration has completed,
+including when replay is disabled or the ledger read fails.
+
 Replay restores conversation-scoped Hide/backburner after stable identity is available. Hidden rows still hydrate
 and update; list filtering happens in Juggler. Backburner wakes only with the newer evidence described in
 [session management](session-management.md#backburner-handling); ambiguous snapshots remain shelved.

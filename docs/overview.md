@@ -39,6 +39,7 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 
 - [**Tech Overview**](tech/overview.md) - Architecture and components
   - [Hook Server](tech/hook-server.md) - HTTP API for agent hooks
+  - [Local Scripting](tech/scripting.md) - List, reorder, backburner and reactivate sessions from scripts
   - [iTerm2 Daemon](tech/iterm2-daemon.md) - Python daemon protocol
   - [iTerm2 Bridge](tech/iterm2-bridge.md) - Daemon supervisor lifecycle and auto-recovery
   - [Terminal Bridges](tech/terminal-bridges.md) - Bridge protocol abstracting terminal APIs

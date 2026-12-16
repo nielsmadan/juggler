@@ -24,10 +24,9 @@ struct PrioSessionTests {
         idleSince: Double = 0,
         conversation: String? = nil
     ) -> Session {
-        var session = makeSession(id, state: state)
+        var session = makeSession(id, state: state, agentSessionID: conversation)
         session.disposition.isPrioritized = prio
         session.lastBecameIdle = Date(timeIntervalSince1970: idleSince)
-        if let conversation { session.agentSessionID = conversation }
         return session
     }
 
@@ -42,7 +41,7 @@ struct PrioSessionTests {
             let manager = TestFixtures.isolatedSessionManager()
             manager.testSetSessions([session("a", .idle), session("b", .idle), session("p", .working, prio: true)])
 
-            manager.updateSessionState(terminalSessionID: "p", state: .idle)
+            manager.updateSessionState(sessionID: "p", state: .idle)
 
             #expect(order(manager) == ["p", "a", "b"])
         }
@@ -55,7 +54,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("a", .idle), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(terminalSessionID: "p2", state: .idle)
+            manager.updateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p1", "p2", "a"])
         }
@@ -68,7 +67,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("w", .working), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(terminalSessionID: "p2", state: .idle)
+            manager.updateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p1", "p2", "w"])
         }
@@ -82,8 +81,8 @@ struct PrioSessionTests {
                 session("p", .working, prio: true), session("q", .working, prio: true)
             ])
 
-            manager.updateSessionState(terminalSessionID: "p", state: .idle)
-            manager.updateSessionState(terminalSessionID: "q", state: .permission)
+            manager.updateSessionState(sessionID: "p", state: .idle)
+            manager.updateSessionState(sessionID: "q", state: .permission)
 
             #expect(order(manager) == ["q", "perm", "p", "idle"])
         }
@@ -96,7 +95,7 @@ struct PrioSessionTests {
                 session("p1", .permission, prio: true), session("i", .idle), session("q", .working, prio: true)
             ])
 
-            manager.updateSessionState(terminalSessionID: "q", state: .permission)
+            manager.updateSessionState(sessionID: "q", state: .permission)
 
             #expect(order(manager) == ["p1", "q", "i"])
         }
@@ -107,7 +106,7 @@ struct PrioSessionTests {
             let manager = TestFixtures.isolatedSessionManager()
             manager.testSetSessions([session("a", .idle), session("p", .working, prio: true)])
 
-            manager.updateSessionState(terminalSessionID: "p", state: .permission)
+            manager.updateSessionState(sessionID: "p", state: .permission)
 
             #expect(order(manager) == ["p", "a"])
         }
@@ -152,7 +151,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("a", .idle), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(terminalSessionID: "p2", state: .idle)
+            manager.updateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p2", "p1", "a"])
         }
@@ -237,7 +236,7 @@ struct PrioSessionTests {
             manager.toggleSessionPrioritized(sessionID: "p1")
             #expect(order(manager) == ["p2", "p1", "a", "p3"])
 
-            manager.updateSessionState(terminalSessionID: "p3", state: .idle)
+            manager.updateSessionState(sessionID: "p3", state: .idle)
             #expect(order(manager) == ["p2", "p3", "p1", "a"])
         }
     }
@@ -261,7 +260,7 @@ struct PrioSessionTests {
             manager.setSessionPrioritized(sessionID: "w", isPrioritized: true)
             #expect(order(manager) == ["a", "w"])
 
-            manager.updateSessionState(terminalSessionID: "w", state: .idle)
+            manager.updateSessionState(sessionID: "w", state: .idle)
             #expect(order(manager) == ["w", "a"])
         }
     }
@@ -276,7 +275,7 @@ struct PrioSessionTests {
             manager.moveSessionToBackOfQueue(sessionID: "p")
             #expect(order(manager) == ["a", "p", "q"])
 
-            manager.updateSessionState(terminalSessionID: "q", state: .idle)
+            manager.updateSessionState(sessionID: "q", state: .idle)
             #expect(order(manager) == ["q", "a", "p"])
         }
     }

@@ -160,6 +160,19 @@ step-by-step setup guide. `scripts/install-remote.sh` does the remote side: it d
 architecture, downloads and checksum-verifies a hooklinesinker release, registers Juggler's sink,
 and installs hooks for whichever agents live there.
 
+## Scripting
+
+Local scripts can list all tracked sessions, backburner or reactivate a batch, and set the order
+once within each section. Later session activity follows the usual queue rules.
+
+```bash
+curl -q --unix-socket "$HOME/Library/Application Support/Juggler/Scripting/api.sock" \
+  --noproxy '*' --fail-with-body --silent --show-error http://localhost/v1/sessions
+```
+
+The [scripting API guide](docs/tech/scripting.md) shows how to backburner all Claude Code
+sessions or reactivate everything and submit a new order.
+
 ## Future
 
 ### Terminals

@@ -279,7 +279,7 @@ actor HookServer {
         guard request.method == "POST" else {
             return RoutedHTTPRequest(
                 response: HTTPResponse(
-                    status: 405,
+                    status: .methodNotAllowed,
                     body: #"{"status":"error","message":"Method not allowed"}"#
                 ),
                 action: .none
@@ -290,7 +290,7 @@ actor HookServer {
         case "/hook":
             if let status = decodeStatusPayload(request.body) {
                 return RoutedHTTPRequest(
-                    response: HTTPResponse(status: 200, body: #"{"status":"ok"}"#),
+                    response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
                     action: .status(status)
                 )
             }
@@ -298,7 +298,7 @@ actor HookServer {
             guard let payload = decodeUnifiedPayload(request.body) else {
                 return RoutedHTTPRequest(
                     response: HTTPResponse(
-                        status: 400,
+                        status: .badRequest,
                         body: #"{"status":"error","message":"Invalid JSON"}"#
                     ),
                     action: .invalidHook(String(request.body.prefix(maxRetainedInvalidBodySize)))
@@ -306,7 +306,7 @@ actor HookServer {
             }
 
             return RoutedHTTPRequest(
-                response: HTTPResponse(status: 200, body: #"{"status":"ok"}"#),
+                response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
                 action: .hook(payload)
             )
 
@@ -315,7 +315,7 @@ actor HookServer {
             else {
                 return RoutedHTTPRequest(
                     response: HTTPResponse(
-                        status: 400,
+                        status: .badRequest,
                         body: #"{"status":"error","message":"Invalid JSON"}"#
                     ),
                     action: .invalidKittyEvent(String(request.body.prefix(maxRetainedInvalidBodySize)))
@@ -323,13 +323,13 @@ actor HookServer {
             }
 
             return RoutedHTTPRequest(
-                response: HTTPResponse(status: 200, body: #"{"status":"ok"}"#),
+                response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
                 action: .kittyEvent(eventPayload)
             )
 
         default:
             return RoutedHTTPRequest(
-                response: HTTPResponse(status: 404, body: #"{"status":"error","message":"Not found"}"#),
+                response: HTTPResponse(status: .notFound, body: #"{"status":"error","message":"Not found"}"#),
                 action: .none
             )
         }
@@ -1055,32 +1055,6 @@ struct HTTPRequest: Sendable {
         }
 
         return HTTPRequest(method: method, path: path, body: "")
-    }
-}
-
-struct HTTPResponse: Sendable {
-    let status: Int
-    let body: String
-
-    nonisolated func serialize() -> Data {
-        let statusText = switch status {
-        case 200: "OK"
-        case 400: "Bad Request"
-        case 404: "Not Found"
-        case 405: "Method Not Allowed"
-        default: "Error"
-        }
-
-        let response = """
-        HTTP/1.1 \(status) \(statusText)\r
-        Content-Type: application/json\r
-        Content-Length: \(body.utf8.count)\r
-        Connection: close\r
-        \r
-        \(body)
-        """
-
-        return Data(response.utf8)
     }
 }
 

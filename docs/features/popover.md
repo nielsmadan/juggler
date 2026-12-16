@@ -30,8 +30,8 @@ The menu bar popover is Juggler's primary interface, accessible by clicking the 
 Segmented control to switch between queue modes:
 - **Fair**: Return-to-idle goes to bottom
 - **Prio**: Return-to-idle goes to top
-- **Static**: Original order
-- **Grouped**: Static order, grouped by window
+- **Static**: Start-time order by default
+- **Grouped**: Sessions grouped by window
 
 See [Cycle Sessions](cycle-sessions.md#queue-modes) for details.
 

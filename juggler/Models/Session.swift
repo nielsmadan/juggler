@@ -66,7 +66,7 @@ extension String? {
 }
 
 struct Session: Identifiable, Codable, Equatable {
-    var agentSessionID: String // May be shared across split panes
+    private(set) var agentSessionID: String // May be shared across split panes
     let terminalSessionID: String // e.g., "w0t0p0:UUID"
     var tmuxPane: String? // e.g., "%1", nil if not inside tmux
 
@@ -78,7 +78,7 @@ struct Session: Identifiable, Codable, Equatable {
     }
 
     let terminalType: TerminalType
-    var agent: String
+    private(set) var agent: String
     var projectPath: String
     var terminalTabName: String?
     var terminalWindowName: String?
@@ -109,6 +109,7 @@ struct Session: Identifiable, Codable, Equatable {
     var isHidden: Bool { disposition.isHidden }
     var isPrioritized: Bool { disposition.isPrioritized }
     var isCycleEligible: Bool { state.isIncludedInCycle && !isHidden }
+    private(set) var scriptID = UUID()
     var notificationToken = UUID()
     var automationToken = UUID()
     var hookUpdateToken = UUID()
@@ -260,6 +261,7 @@ extension Session {
     mutating func replaceAgentSessionIdentity(with identity: AgentSessionIdentity) {
         agent = identity.agent
         agentSessionID = identity.agentSessionID
+        scriptID = UUID()
     }
 
     mutating func recordBindingTurns(bindingID: String?, detailsChange: DetailsChange?) {

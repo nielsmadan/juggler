@@ -72,7 +72,8 @@ There's no per-second timer accruing into the store. The store only ever sees cl
 - **Write**: `addBusyTime(_:on:)` (`:48`) adds a delta into the day bucket for `date` and persists. It guards `seconds > 0`, so non-positive deltas are dropped - *a zero-busy day never gets an entry*.
 - **Read**: `busySeconds(for:)` / `todayBusySeconds` for point lookups; `recentDays(limit:)` (`:64`) returns the most recent `limit` days *that have data*, oldest→newest, as `DailyBusyEntry`s.
 
-Every `addBusyTime` call persists immediately (`persist()` at `:73`) - there's no batching. Write volume is low (one write per closed busy stretch + rollover/termination), so this is fine.
+`addBusyTime` normally persists immediately. A batch that closes multiple busy stretches, such as a
+scripted backburner, accumulates the deltas in memory and flushes once when the outermost batch ends.
 
 History is never pruned; the map grows one key per worked day indefinitely.
 

@@ -115,7 +115,7 @@ struct QueueOrderingTests {
             makeSession("i2")
         ])
 
-        manager.updateSessionState(terminalSessionID: "w1", state: .idle)
+        manager.updateSessionState(sessionID: "w1", state: .idle)
 
         #expect(manager.cyclableSessions.map(\.id) == ["i1", "i2", "w1"])
     }

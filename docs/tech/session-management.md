@@ -9,6 +9,7 @@ The SessionManager is the central state manager for tracking agent sessions (Cla
 - [Session states](#session-states)
 - [Data flow](#data-flow)
 - [Cycling engine](#cycling-engine)
+- [Scripted queue updates](#scripted-queue-updates)
 - [Hotkeys](#hotkeys)
 - [Activation and notifications](#activation-and-notifications)
 - [Reorder animations](#reorder-animations)
@@ -29,12 +30,12 @@ The SessionManager is the central state manager for tracking agent sessions (Cla
 
 ```swift
 struct Session: Identifiable, Codable, Equatable {
-    var agentSessionID: String      // Agent session ID; refreshed when a new thread takes the pane
+    private(set) var agentSessionID: String      // Agent session ID; refreshed when a new thread takes the pane
     let terminalSessionID: String    // e.g., "w0t0p0:UUID"
     var tmuxPane: String?            // e.g., "%1", nil if not inside tmux
     var id: String { ... }           // Computed: "\(terminalSessionID):\(tmuxPane)" or terminalSessionID
     let terminalType: TerminalType   // .iterm2, .kitty, .wezterm
-    var agent: String                // "claude-code", "opencode", "codex", "pi", or "antigravity"
+    private(set) var agent: String   // Agent namespace
     var projectPath: String          // Working directory
     var terminalTabName: String?     // Tab name from terminal
     var terminalWindowName: String?  // Window name
@@ -207,6 +208,8 @@ to the bottom of the prio group, which keeps a later `reorderForMode` sort (prio
 agreement; turning it off moves the row just below the remaining prio group, unless it already sits lower. Send to
 Back ignores the flag and puts the row at the bottom of its band.
 
+For one-time placement by scripts, see [Scripted queue updates](#scripted-queue-updates).
+
 ### Sending a Session Off
 
 Send to Back and Backburner with "Go to next session on backburner" both land on
@@ -220,6 +223,25 @@ records it as the focused session per activation attempt, so the cursor follows 
 send no focus event (WezTerm), and a stale head is skipped by the retry loop. Backburnering a busy session also
 clears the `lastActiveSessionID` anchor, so later hotkeys don't keep targeting the backburnered session. The
 session window's `o` key uses the same rule for its selection.
+
+## Scripted Queue Updates
+
+`SessionManager.execute` validates the requested IDs and applies each command synchronously on the
+main actor. `Session.replaceAgentSessionIdentity` rotates the live row's scripting UUID, including when
+a missing conversation ID is filled. [Local scripting API](scripting.md)
+
+Scripted order includes hidden rows when arranging state sections in Fair and Prio and window groups
+in Grouped mode. The Grouped display keeps window order separately from the live row array so arrivals
+can follow normal insertion rules. Window metadata changes can move a row to a different group, and new
+groups appear at the end. A mode change or removal of all rows resets the scripted group order. At reorder time,
+`SessionManager` records the current queue settings so delayed callbacks from either SwiftUI view
+preserve the accepted order.
+
+Batch backburner and reactivation use the normal state transition path. In manager order, the first
+selected row needing a transition initiates the update for its persistent conversation, and duplicate
+rows follow it. The batch shares one timestamp and each dirty store flushes once at the end.
+Scripted writes reconcile the cycling cursor by row identity and tag the update with a revision
+so view observers can preserve selection where the selected row remains available.
 
 ## Hotkeys
 

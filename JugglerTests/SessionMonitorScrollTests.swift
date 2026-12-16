@@ -87,7 +87,7 @@ struct SessionMonitorScrollTests {
         manager.updateFocusedSession(terminalSessionID: pane.id, focusTerminalType: .iterm2)
         let second = try #require(manager.monitorReveal)
         var replacement = pane
-        replacement.agentSessionID = "other-conversation"
+        replacement.replaceAgentSessionIdentity(with: .init(agent: pane.agent, agentSessionID: "other-conversation"))
         manager.testSetSessions([replacement])
         #expect(manager.session(for: second) == nil)
     }

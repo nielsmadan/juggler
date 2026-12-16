@@ -179,10 +179,11 @@ struct HooklinesinkerClient: Sendable {
 
     // MARK: - Consumer registration
 
-    func installConsumer() async -> HooklinesinkerResult {
+    func installConsumer(timeout: Duration? = nil) async -> HooklinesinkerResult {
         await run(
             executable: bundledExecutablePath,
-            arguments: ["install", "--consumer", Self.consumerName, "--sink", sinkURL]
+            arguments: ["install", "--consumer", Self.consumerName, "--sink", sinkURL],
+            timeout: timeout
         )
     }
 
@@ -323,7 +324,7 @@ struct HooklinesinkerClient: Sendable {
         }
         process.environment = environment
         if let timeout {
-            return await Self.runStatusProcess(process, timeout: timeout)
+            return await Self.runBoundedProcess(process, timeout: timeout)
         }
 
         let outputPipe = Pipe()
@@ -361,9 +362,9 @@ struct HooklinesinkerClient: Sendable {
     }
 
     @concurrent
-    private static func runStatusProcess(_ process: Process, timeout: Duration) async -> HooklinesinkerResult {
+    private static func runBoundedProcess(_ process: Process, timeout: Duration) async -> HooklinesinkerResult {
         guard let output = tmpfile() else {
-            return HooklinesinkerResult(exitStatus: -1, standardOutput: "", standardError: "Cannot capture hook status")
+            return HooklinesinkerResult(exitStatus: -1, standardOutput: "", standardError: "Cannot capture hook output")
         }
         defer { fclose(output) }
         guard let errorOutput = tmpfile() else {
@@ -379,7 +380,7 @@ struct HooklinesinkerClient: Sendable {
             let (exit, completion) = AsyncStream<Void>.makeStream()
             process.terminationHandler = { _ in completion.finish() }
             try process.run()
-            try await waitForStatusExit(exit, timeout: timeout)
+            try await waitForProcessExit(exit, timeout: timeout)
             func captured(_ handle: FileHandle) throws -> String {
                 try handle.seek(toOffset: 0)
                 return try Self.boundedString(handle.read(upToCount: Self.maxCapturedBytes) ?? Data())
@@ -396,7 +397,7 @@ struct HooklinesinkerClient: Sendable {
     }
 
     @concurrent
-    private static func waitForStatusExit(_ exit: AsyncStream<Void>, timeout: Duration) async throws {
+    private static func waitForProcessExit(_ exit: AsyncStream<Void>, timeout: Duration) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 var iterator = exit.makeAsyncIterator()
@@ -405,15 +406,15 @@ struct HooklinesinkerClient: Sendable {
             }
             group.addTask {
                 try await Task.sleep(for: timeout)
-                throw StatusTimeout()
+                throw ProcessTimeout()
             }
             defer { group.cancelAll() }
             try await group.next()
         }
     }
 
-    private struct StatusTimeout: LocalizedError {
-        nonisolated var errorDescription: String? { "Timed out waiting for hook status." }
+    private struct ProcessTimeout: LocalizedError {
+        nonisolated var errorDescription: String? { "Timed out waiting for hooklinesinker." }
     }
 
     private nonisolated static func boundedString(_ data: Data) -> String {

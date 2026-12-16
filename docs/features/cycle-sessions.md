@@ -98,15 +98,26 @@ Juggler offers four queue ordering modes, selectable via the segmented control i
 
 ### Static
 
-- Sessions stay in their original order (by start time)
+- Defaults to start-time order
 - No automatic reordering on state changes
 - Best for: Manual organization
 
 ### Grouped
 
-- Static order, grouped by terminal window
+- Defaults to terminal windows in name order, with sessions in start-time order within each window
 - Sessions from the same window appear together
 - Best for: Organizing by workspace
+
+### Scripted Queue Actions
+
+A script can set the live queue order once in any mode. Fair and Prio keep the Idle, Working and Backburner
+sections and follow the requested order within each section, overriding Prio and Permission First placement
+for that reorder. Static uses the requested order directly. Grouped keeps sessions from the same window
+together and orders windows by their first appearance in the request. Later arrivals and state changes
+follow the current mode's placement rules.
+
+Scripts can also backburner or reactivate batches without triggering automatic terminal activation.
+See the [local scripting guide](../tech/scripting.md) for commands and selection rules.
 
 ## Sectioned Display
 

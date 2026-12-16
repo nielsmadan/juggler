@@ -140,7 +140,7 @@ struct HiddenSessionEligibilityTests {
         #expect(manager.sessions[0].lastBecameWorking == start)
         manager.setSessionHidden(sessionID: "busy", isHidden: false)
         manager.setSessionHidden(sessionID: "busy", isHidden: true)
-        manager.updateSessionState(terminalSessionID: "busy", state: .idle, now: start.addingTimeInterval(60))
+        manager.updateSessionState(sessionID: "busy", state: .idle, now: start.addingTimeInterval(60))
         #expect(manager.sessions[0].busyTimeToday == 60)
         #expect(manager.sessions[0].lastBecameWorking == nil)
     }
@@ -185,8 +185,8 @@ struct HiddenSessionEligibilityTests {
             }
         }
         defer { tokens.forEach { NotificationCenter.default.removeObserver($0) } }
-        manager.updateSessionState(terminalSessionID: "hidden", state: .working)
-        manager.updateSessionState(terminalSessionID: "hidden", state: .idle)
+        manager.updateSessionState(sessionID: "hidden", state: .working)
+        manager.updateSessionState(sessionID: "hidden", state: .idle)
         #expect(recorder.names.isEmpty)
         #expect(manager.lastActiveSessionID == nil)
         #expect(manager.animationController.downAnimation?.sessionID == "visible")
@@ -207,7 +207,7 @@ struct HiddenSessionEligibilityTests {
             }
         }
         defer { NotificationCenter.default.removeObserver(token) }
-        manager.updateSessionState(terminalSessionID: "visible", state: .idle)
+        manager.updateSessionState(sessionID: "visible", state: .idle)
         #expect(recorder.sessionIDs == ["visible"])
     }
 
@@ -240,11 +240,10 @@ struct HiddenSessionEligibilityTests {
             for: AgentSessionIdentity(agent: "claude-code", agentSessionID: "stable")
         )
         let manager = TestFixtures.isolatedSessionManager(dispositionStore: store)
-        var transient = makeSession("transient")
-        transient.agentSessionID = ""
+        let transient = makeSession("transient", agentSessionID: "")
         manager.testSetSessions([transient, makeSession("visible"), makeSession("next")])
         manager.updateFocusedSession(terminalSessionID: transient.id)
-        manager.updateSessionState(terminalSessionID: transient.id, state: .working)
+        manager.updateSessionState(sessionID: transient.id, state: .working)
         #expect(manager.lastActiveSessionID == transient.id)
         if !focusedDuringHydration { manager.updateFocusedSession(terminalSessionID: "visible") }
         manager.addOrUpdateSession(
@@ -269,11 +268,10 @@ struct HiddenSessionEligibilityTests {
             for: AgentSessionIdentity(agent: "claude-code", agentSessionID: "stable")
         )
         let manager = TestFixtures.isolatedSessionManager(dispositionStore: store)
-        var transient = makeSession("transient")
-        transient.agentSessionID = ""
+        let transient = makeSession("transient", agentSessionID: "")
         manager.testSetSessions([makeSession("before"), transient, makeSession("after")])
         manager.updateFocusedSession(terminalSessionID: transient.id)
-        manager.updateSessionState(terminalSessionID: transient.id, state: .working)
+        manager.updateSessionState(sessionID: transient.id, state: .working)
         manager.addOrUpdateSession(
             agentSessionID: "stable", terminalSessionID: transient.id, projectPath: "/test",
             state: .working, event: "PreToolUse"

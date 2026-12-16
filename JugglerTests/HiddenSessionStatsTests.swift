@@ -43,8 +43,7 @@ struct HiddenSessionStatsTests {
     @Test func duplicateConversationRowsEachContributeToSummary() {
         var first = makeSession("first", state: .compacting)
         first.disposition.isHidden = true
-        var second = makeSession("second", state: .compacting)
-        second.agentSessionID = first.agentSessionID
+        var second = makeSession("second", state: .compacting, agentSessionID: first.agentSessionID)
         second.disposition = first.disposition
         #expect(SessionStatsSummary(sessions: [first, second]).displayText == "0/0 busy, 0 backburnered, 2 hidden")
     }

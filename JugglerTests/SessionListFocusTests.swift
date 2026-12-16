@@ -25,7 +25,7 @@ struct SessionListFocusTests {
         #expect(manager.currentSession?.id == "A")
         #expect(previous.currentSessionID == "H")
 
-        manager.updateSessionState(terminalSessionID: "A", state: .working)
+        manager.updateSessionState(sessionID: "A", state: .working)
         let current = SessionListController.SelectionSource(sessionManager: manager)
         #expect(manager.currentSession?.id == "B")
         #expect(manager.focusedSessionID == "H")
@@ -57,7 +57,7 @@ struct SessionListFocusTests {
         controller.syncMonitorSelection(sessionManager: manager)
         let previous = SessionListController.SelectionSource(sessionManager: manager)
         #expect(previous.currentSessionID == "A")
-        manager.updateSessionState(terminalSessionID: "A", state: .working)
+        manager.updateSessionState(sessionID: "A", state: .working)
         let current = SessionListController.SelectionSource(sessionManager: manager)
         controller.syncCurrentSelection(from: previous, to: current, sessions: manager.listedSessions)
         #expect(controller.selectedSessionID == "B")

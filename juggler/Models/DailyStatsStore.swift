@@ -14,6 +14,7 @@ final class DailyStatsStore {
     private(set) var dailyBusySeconds: [String: TimeInterval]
 
     private let defaults: UserDefaults
+    private let persistence = PersistenceBatch()
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -41,7 +42,11 @@ final class DailyStatsStore {
     func addBusyTime(_ seconds: TimeInterval, on date: Date) {
         guard seconds > 0 else { return }
         dailyBusySeconds[Self.dayKey(for: date), default: 0] += seconds
-        persist()
+        persistence.write(persist)
+    }
+
+    func withBatch(_ update: () -> Void) {
+        persistence.withBatch(update, flush: persist)
     }
 
     func busySeconds(for date: Date) -> TimeInterval {

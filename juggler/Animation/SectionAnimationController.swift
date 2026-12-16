@@ -82,6 +82,11 @@ final class SectionAnimationController {
         }
     }
 
+    func cancelAll() {
+        if let downAnimation { cancel(sessionID: downAnimation.sessionID) }
+        if let upAnimation { cancel(sessionID: upAnimation.sessionID) }
+    }
+
     /// Returns the effective section for a session, or nil if it shouldn't be shown (during DOWN inFlight).
     func effectiveSection(for session: Session) -> SectionType? {
         guard !session.isHidden else { return SectionType(from: session.state) }

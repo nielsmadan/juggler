@@ -183,15 +183,11 @@ struct MenuBarView: View {
                 isPopoverKey = false
             }
         }
-        .onChange(of: queueOrderMode) { _, newMode in
-            if let mode = QueueOrderMode(rawValue: newMode) {
-                sessionManager.reorderForMode(mode)
-            }
+        .onChange(of: queueOrderMode) {
+            sessionManager.applyQueueOrderSettings()
         }
         .onChange(of: prioritizePermissionSessions) {
-            if let mode = QueueOrderMode(rawValue: queueOrderMode) {
-                sessionManager.reorderForPermissionPriority(prioritizePermissionSessions, mode: mode)
-            }
+            sessionManager.applyQueueOrderSettings()
         }
     }
 

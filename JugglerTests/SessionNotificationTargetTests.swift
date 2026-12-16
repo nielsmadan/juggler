@@ -70,8 +70,7 @@ struct SessionNotificationTargetTests {
     @Test func duplicateConversationRowsInvalidateTogether() throws {
         let manager = TestFixtures.isolatedSessionManager()
         let first = makeSession("first")
-        var second = makeSession("second")
-        second.agentSessionID = first.agentSessionID
+        let second = makeSession("second", agentSessionID: first.agentSessionID)
         manager.testSetSessions([first, second])
         let firstTarget = try #require(manager.makeNotificationTarget(sessionID: first.id))
         let secondTarget = try #require(manager.makeNotificationTarget(sessionID: second.id))
@@ -84,8 +83,7 @@ struct SessionNotificationTargetTests {
 
     @Test func transientTargetsAreInvalidatedWhenStableIdentityArrives() throws {
         let manager = TestFixtures.isolatedSessionManager()
-        var row = makeSession("row")
-        row.agentSessionID = ""
+        let row = makeSession("row", agentSessionID: "")
         manager.testSetSessions([row])
         let target = try #require(manager.makeNotificationTarget(sessionID: row.id))
         #expect(target.identity == nil)
@@ -152,8 +150,8 @@ struct SessionNotificationTargetTests {
         manager.testSetSessions([makeSession("row")])
         let target = try #require(manager.makeNotificationTarget(sessionID: "row"))
         let originalAutomationToken = manager.sessions[0].automationToken
-        manager.updateSessionState(terminalSessionID: "row", state: .working)
-        manager.updateSessionState(terminalSessionID: "row", state: .idle)
+        manager.updateSessionState(sessionID: "row", state: .working)
+        manager.updateSessionState(sessionID: "row", state: .idle)
         #expect(manager.sessions[0].automationToken != originalAutomationToken)
         #expect(manager.session(for: target)?.id == "row")
         manager.recordLastNotification(target)

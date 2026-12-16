@@ -44,6 +44,7 @@ final class SessionDispositionStore {
     private(set) var dispositions: [AgentSessionIdentity: SessionDisposition] = [:]
     private let defaults: UserDefaults?
     private let reportError: (String) -> Void
+    private let persistence = PersistenceBatch()
 
     init(defaults: UserDefaults? = nil, reportError: @escaping (String) -> Void = { message in
         Task { @MainActor in logError(.session, message) }
@@ -74,12 +75,12 @@ final class SessionDispositionStore {
     func setDisposition(_ disposition: SessionDisposition, for key: AgentSessionIdentity) {
         guard key.isPersistent, self.disposition(for: key) != disposition else { return }
         dispositions[key] = disposition == .empty ? nil : disposition
-        persist()
+        persistence.write(persist)
     }
 
     func clear() {
         dispositions = [:]
-        persist()
+        persistence.write(persist)
     }
 
     func clearBackburners() {
@@ -90,7 +91,11 @@ final class SessionDispositionStore {
         }
         guard cleared != dispositions else { return }
         dispositions = cleared
-        persist()
+        persistence.write(persist)
+    }
+
+    func withBatch(_ update: () -> Void) {
+        persistence.withBatch(update, flush: persist)
     }
 
     private func persist() {

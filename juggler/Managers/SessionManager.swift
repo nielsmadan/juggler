@@ -35,6 +35,7 @@ final class SessionManager {
 
     private(set) var sessions: [Session] = []
     @ObservationIgnored private(set) var sessionResetGeneration = 0
+    private(set) var scriptedQueueRevision = 0
     var showsHiddenSessions = false
 
     var listedSessions: [Session] {
@@ -137,8 +138,44 @@ final class SessionManager {
     }
 
     private(set) var isFocusFromCycle = false
+    private struct RememberedFocus {
+        let id: String
+        let selectedByCycle: Bool
+    }
+
+    private var rememberedFocus: RememberedFocus?
+
+    private var rememberedFocusID: String? {
+        rememberedFocus?.id ?? focusedSessionID
+    }
+
+    private var cycleSelectedFocusID: String? {
+        rememberedFocus?.selectedByCycle == true ? rememberedFocus?.id : nil
+    }
 
     private func setFocusedSession(_ id: String?, fromCycle: Bool = false) {
+        let cycleSelectedID = activationToken == nil || activationToken?.trigger == .cycleHotkey
+            ? cycleSelectedFocusID : nil
+        let focus: RememberedFocus?
+        if let id, !sessions.contains(where: { $0.id == id }) {
+            let matches = focusAliases(for: id)
+            let alias = matches.first { $0.id == rememberedFocusID }
+                ?? matches.first(where: \.isCycleEligible) ?? matches.first
+            focus = alias.map { RememberedFocus(id: $0.id, selectedByCycle: $0.id == cycleSelectedID) }
+        } else if let id, id == cycleSelectedID {
+            focus = rememberedFocus
+        } else {
+            focus = nil
+        }
+        recordFocus(id, remembered: focus, fromCycle: fromCycle)
+    }
+
+    private func recordCycleFocus(_ id: String) {
+        recordFocus(id, remembered: RememberedFocus(id: id, selectedByCycle: true), fromCycle: true)
+    }
+
+    private func recordFocus(_ id: String?, remembered: RememberedFocus?, fromCycle: Bool) {
+        rememberedFocus = remembered
         isFocusFromCycle = fromCycle
         focusedSessionID = id
     }
@@ -401,6 +438,21 @@ final class SessionManager {
 
     let animationController: SectionAnimationController
 
+    private struct QueueOrderSettings: Equatable {
+        let mode: QueueOrderMode
+        let prioritizePermission: Bool
+
+        static func stored() -> Self {
+            Self(
+                mode: .stored(),
+                prioritizePermission: UserDefaults.standard.bool(forKey: AppStorageKeys.prioritizePermissionSessions)
+            )
+        }
+    }
+
+    @ObservationIgnored private var lastAppliedQueueSettings: QueueOrderSettings
+    private var scriptedWindowGroupOrder: [String]?
+
     private var queueOrderMode: QueueOrderMode {
         QueueOrderMode.stored()
     }
@@ -411,6 +463,7 @@ final class SessionManager {
 
     /// Fallback group label for sessions with no `terminalWindowName` (Grouped mode).
     static let unknownWindowGroup = "Unknown"
+    private static let queueSections: [SectionType] = [.idle, .working, .backburner]
 
     /// Visual sections (idle → working → backburner) with the sessions currently
     /// shown in each, by `effectiveSection`. The single source for the Fair/Prio
@@ -418,18 +471,41 @@ final class SessionManager {
     func sessionsBySection() -> [(section: SectionType, sessions: [Session])] {
         let listed = listedSessions
         guard !listed.isEmpty else { return [] }
-        let sections: [SectionType] = [.idle, .working, .backburner]
-        return sections.map { section in
+        return Self.queueSections.map { section in
             (section, listed.filter { animationController.effectiveSection(for: $0) == section })
         }
     }
 
-    /// Sessions grouped by terminal window, in Grouped-mode render order (keys
-    /// sorted, each group by `startedAt`). The single source for that ordering.
+    /// Sessions grouped by terminal window in Grouped-mode render order.
     func sessionsByWindowGroup() -> [(key: String, sessions: [Session])] {
-        Dictionary(grouping: listedSessions) { $0.terminalWindowName ?? Self.unknownWindowGroup }
+        let groups = Dictionary(grouping: listedSessions, by: Self.windowGroupKey)
+        if queueOrderMode == .grouped, let scriptedWindowGroupOrder {
+            return scriptedWindowGroupOrder.compactMap { key in
+                groups[key].map { (key: key, sessions: $0) }
+            }
+        }
+        return groups
             .map { (key: $0.key, sessions: $0.value.sorted { $0.startedAt < $1.startedAt }) }
             .sorted { $0.key < $1.key }
+    }
+
+    private static func windowGroupKey(for session: Session) -> String {
+        session.terminalWindowName ?? unknownWindowGroup
+    }
+
+    private static func windowGroupOrder(in rows: [Session], keeping previous: [String] = []) -> [String] {
+        let keys = rows.map(windowGroupKey)
+        let existing = Set(keys)
+        let retained = previous.filter(existing.contains)
+        var seen = Set(retained)
+        return retained + keys.filter { seen.insert($0).inserted }
+    }
+
+    private func refreshScriptedWindowGroups() {
+        guard let scriptedWindowGroupOrder else { return }
+        self.scriptedWindowGroupOrder = !sessions.isEmpty && queueOrderMode == .grouped
+            ? Self.windowGroupOrder(in: sessions, keeping: scriptedWindowGroupOrder)
+            : nil
     }
 
     /// Use this for navigation, not the raw `sessions` array, which drifts out of section
@@ -462,6 +538,7 @@ final class SessionManager {
         self.nameStore = nameStore
         lastSeenDay = Calendar.current.startOfDay(for: Date())
         Self.migrateLegacyQueueOrderModeValues(in: .standard)
+        lastAppliedQueueSettings = .stored()
     }
 
     static func migrateLegacyQueueOrderModeValues(in defaults: UserDefaults) {
@@ -610,6 +687,20 @@ final class SessionManager {
         allowsAnimation: Bool = true
     ) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        applyStateChange(at: index, from: oldState, to: newState, now: now,
+                         allowsAutomation: allowsAutomation, allowsAnimation: allowsAnimation)
+    }
+
+    @MainActor
+    private func applyStateChange(
+        at index: Int,
+        from oldState: SessionState,
+        to newState: SessionState,
+        now: Date,
+        allowsAutomation: Bool,
+        allowsAnimation: Bool
+    ) {
+        let sessionID = sessions[index].id
 
         logDebug(.session, "\(sessions[index].displayName): \(oldState.rawValue) → \(newState.rawValue)")
 
@@ -617,7 +708,9 @@ final class SessionManager {
         let wasCyclable = sessions[index].isCycleEligible
         let isHidden = sessions[index].isHidden
         if oldState != newState { sessions[index].automationToken = UUID() }
-        if !isHidden, allowsAnimation {
+        if !allowsAnimation {
+            animationController.cancel(sessionID: sessionID)
+        } else if !isHidden {
             animationController.animateTransition(
                 sessionID: sessions[index].id,
                 from: oldState,
@@ -629,17 +722,18 @@ final class SessionManager {
         let toSection = SectionType(from: newState)
         let isUpMove = toSection.rawValue < fromSection.rawValue
 
-        if isUpMove, !isHidden, allowsAnimation {
-            withAnimation(.easeInOut(duration: SectionAnimationTiming.upMoveDuration)) {
-                sessions[index].state = newState
-                handleStateTransition(at: index, from: oldState, to: newState, now: now)
-            }
-        } else {
+        func transition() -> Bool {
             sessions[index].state = newState
+            let isCyclable = sessions[index].isCycleEligible
             handleStateTransition(at: index, from: oldState, to: newState, now: now)
+            return isCyclable
         }
 
-        let isCyclable = sessions.first(where: { $0.id == sessionID })?.isCycleEligible == true
+        let isCyclable = if isUpMove, !isHidden, allowsAnimation {
+            withAnimation(.easeInOut(duration: SectionAnimationTiming.upMoveDuration), transition)
+        } else {
+            transition()
+        }
         if isCyclable || newState == .backburner, lastActiveSessionID == sessionID {
             lastActiveSessionID = nil
         }
@@ -767,18 +861,33 @@ final class SessionManager {
         )
     }
 
+    func applyQueueOrderSettings() {
+        let settings = QueueOrderSettings.stored()
+        guard settings != lastAppliedQueueSettings else { return }
+        let previous = lastAppliedQueueSettings
+        lastAppliedQueueSettings = settings
+        if settings.mode != previous.mode {
+            reorderForMode(settings.mode, prioritizePermission: settings.prioritizePermission)
+        } else {
+            reorderForPermissionPriority(settings.prioritizePermission, mode: settings.mode)
+        }
+    }
+
     func reorderForMode(_ mode: QueueOrderMode) {
+        reorderForMode(mode, prioritizePermission: prioritizePermissionSessions)
+    }
+
+    private func reorderForMode(_ mode: QueueOrderMode, prioritizePermission: Bool) {
+        scriptedWindowGroupOrder = nil
         guard mode.reordersQueue else {
             sessions.sort { $0.startedAt < $1.startedAt }
             return
         }
 
-        let idle = sessions.filter { $0.state == .idle || $0.state == .permission }
-        let working = sessions.filter { $0.state == .working || $0.state == .compacting }
-        let backburner = sessions.filter { $0.state == .backburner }
+        let sections = Self.sessionsByStateSection(sessions)
 
-        let sortedIdle = idle.sorted {
-            if prioritizePermissionSessions, $0.state != $1.state {
+        let sortedIdle = sections[.idle, default: []].sorted {
+            if prioritizePermission, $0.state != $1.state {
                 return $0.state == .permission
             }
             if mode.supportsPrioritizedSessions, $0.isPrioritized != $1.isPrioritized {
@@ -794,21 +903,25 @@ final class SessionManager {
             }
         }
 
-        sessions = sortedIdle + working + backburner
+        sessions = sortedIdle + sections[.working, default: []] + sections[.backburner, default: []]
     }
 
     func reorderForPermissionPriority(_ enabled: Bool, mode: QueueOrderMode) {
         guard mode.supportsPermissionPriority else { return }
         guard enabled else {
-            reorderForMode(mode)
+            reorderForMode(mode, prioritizePermission: false)
             return
         }
 
-        let permission = sessions.filter { $0.state == .permission }
-        let idle = sessions.filter { $0.state == .idle }
-        let working = sessions.filter { $0.state == .working || $0.state == .compacting }
-        let backburner = sessions.filter { $0.state == .backburner }
-        sessions = permission + idle + working + backburner
+        let sections = Self.sessionsByStateSection(sessions)
+        let waiting = sections[.idle, default: []]
+        let permission = waiting.filter { $0.state == .permission }
+        let idle = waiting.filter { $0.state != .permission }
+        sessions = permission + idle + sections[.working, default: []] + sections[.backburner, default: []]
+    }
+
+    private static func sessionsByStateSection(_ sessions: [Session]) -> [SectionType: [Session]] {
+        Dictionary(grouping: sessions) { SectionType(from: $0.state) }
     }
 
     private func positionForNewSession(_ state: SessionState) -> QueuePosition {
@@ -844,13 +957,25 @@ final class SessionManager {
         return session.id == focusedSessionID || session.terminalSessionID == focusedSessionID
     }
 
-    var focusedCommandSession: Session? {
-        guard isTerminalAppActive, let focusedSessionID, !isFocusedSessionHidden else { return nil }
-        let matches = sessions.filter {
-            $0.id == focusedSessionID || $0.terminalSessionID == focusedSessionID
-                || $0.terminalSessionID.hasSuffix(":\(focusedSessionID)")
+    private func focusAliases(for paneID: String) -> [Session] {
+        sessions.filter {
+            Session.matchesTerminalID($0.terminalSessionID, reportedID: paneID)
         }
-        return matches.first(where: \.isCycleEligible) ?? matches.first
+    }
+
+    var resolvedFocusedSession: Session? {
+        guard let focusedSessionID else { return nil }
+        if let exact = sessions.first(where: { $0.id == focusedSessionID }) { return exact }
+
+        let matches = focusAliases(for: focusedSessionID)
+        let remembered = matches.first { $0.id == rememberedFocusID }
+        if let remembered, remembered.isCycleEligible { return remembered }
+        return matches.first(where: \.isCycleEligible) ?? remembered ?? matches.first
+    }
+
+    var focusedCommandSession: Session? {
+        guard isTerminalAppActive, !isFocusedSessionHidden else { return nil }
+        return resolvedFocusedSession
     }
 
     var currentSession: Session? {
@@ -866,32 +991,26 @@ final class SessionManager {
     }
 
     var currentCyclableSession: Session? {
+        if let focused = resolvedFocusedSession, focused.isCycleEligible { return focused }
         let cyclable = cyclableSessions
         guard !cyclable.isEmpty else { return nil }
+        let fallback = cyclable[cyclingState.currentIndex % cyclable.count]
+        guard let focusedID = focusedSessionID else { return fallback }
 
-        if let focusedID = focusedSessionID,
-           let session = cyclable.first(where: {
-               $0.id == focusedID || $0.terminalSessionID == focusedID
-                   || $0.terminalSessionID.hasSuffix(":\(focusedID)")
-           }) {
-            return session
-        }
-
-        let safeIndex = cyclingState.currentIndex % cyclable.count
-        return cyclable[safeIndex]
+        return cyclable.first { Session.matchesTerminalID($0.terminalSessionID, reportedID: focusedID) }
+            ?? fallback
     }
 
     /// Whether the single cyclable session is the one the cycle's focus signal
     /// points at — cycling then wraps back to the same session rather than
     /// arriving at it for the first time.
     var isFocusedOnOnlyCyclableSession: Bool {
-        guard cyclableSessions.count == 1, let onlySession = cyclableSessions.first,
-              let activeID = lastActiveSessionID ?? focusedSessionID else {
+        let cyclable = cyclableSessions
+        guard cyclable.count == 1, let onlySession = cyclable.first,
+              let activeID = lastActiveSessionID ?? resolvedFocusedSession?.id else {
             return false
         }
         return onlySession.id == activeID
-            || onlySession.terminalSessionID == activeID
-            || onlySession.terminalSessionID.hasSuffix(":\(activeID)")
     }
 
     @MainActor
@@ -1062,7 +1181,7 @@ final class SessionManager {
             logDebug(.session, "Focus updated to \(newID) → isSessionFocused=\(isSessionFocused)")
             cyclingState = cyclingEngine.syncStateToFocus(
                 sessions: sessions,
-                focusedSessionID: resolved,
+                focusedSessionID: rememberedFocusID,
                 state: cyclingState
             )
         } else {
@@ -1240,28 +1359,56 @@ final class SessionManager {
         setSessionPrioritized(sessionID: sessionID, isPrioritized: !session.isPrioritized)
     }
 
+    private struct TransitionEffects {
+        let allowsAutomation: Bool
+        let allowsAnimation: Bool
+
+        static let scripted = Self(allowsAutomation: false, allowsAnimation: false)
+    }
+
+    private struct DispositionBatch {
+        let rowsByIdentity: [AgentSessionIdentity: [Session]]
+        let stationaryIndices: [String: Int]
+    }
+
+    private func dispositionRows(for target: Session, batch: DispositionBatch?) -> [Session] {
+        let identity = target.agentSessionIdentity
+        guard identity.isPersistent else { return [target] }
+        return batch?.rowsByIdentity[identity]
+            ?? sessions.filter { $0.agentSessionIdentity == identity }
+    }
+
+    private func sessionIndex(for id: String, batch: DispositionBatch?) -> Int? {
+        if let index = batch?.stationaryIndices[id], sessions.indices.contains(index), sessions[index].id == id {
+            return index
+        }
+        return sessions.firstIndex { $0.id == id }
+    }
+
     private func synchronizeDisposition(
         _ disposition: SessionDisposition,
         sessionID: String,
         wakeState: SessionState? = nil,
         now: Date = Date(),
         allowsAutomation: Bool = true,
-        allowsAnimation: Bool = true
+        allowsAnimation: Bool = true,
+        batch: DispositionBatch? = nil
     ) {
-        guard let target = sessions.first(where: { $0.id == sessionID }) else { return }
+        guard let targetIndex = sessionIndex(for: sessionID, batch: batch) else { return }
+        let target = sessions[targetIndex]
         let identity = target.agentSessionIdentity
         dispositionStore.setDisposition(disposition, for: identity)
-        let matchingIDs = [sessionID] + sessions.filter {
-            $0.id != sessionID && identity.isPersistent && $0.agentSessionIdentity == identity
-        }.map(\.id)
+        let matchingIDs = [sessionID] + dispositionRows(for: target, batch: batch)
+            .filter { $0.id != sessionID }.map(\.id)
         for id in matchingIDs {
-            guard let index = sessions.firstIndex(where: { $0.id == id }) else { continue }
+            guard let index = sessionIndex(for: id, batch: batch) else { continue }
             if disposition.isHidden, !sessions[index].isHidden {
                 invalidateDeferredWork(at: index)
                 if lastActiveSessionID == id { lastActiveSessionID = nil }
                 if isFocused(sessions[index]) { suppressReveal(of: id) }
             }
             let wasPrioritized = sessions[index].isPrioritized
+            let dispositionChanged = sessions[index].disposition != disposition
             sessions[index].disposition = disposition
             let oldState = sessions[index].state
             let newState: SessionState = if disposition.backburner != nil {
@@ -1272,12 +1419,16 @@ final class SessionManager {
                 oldState
             }
             if oldState != newState {
-                applyStateChange(sessionID: id, from: oldState, to: newState, now: now,
+                applyStateChange(at: index, from: oldState, to: newState, now: now,
                                  allowsAutomation: allowsAutomation && id == sessionID,
                                  allowsAnimation: allowsAnimation)
+            } else if !allowsAnimation, dispositionChanged {
+                animationController.cancel(sessionID: id)
             }
-            reconcilePrioritizedPlacement(sessionID: id, wasPrioritized: wasPrioritized, now: now,
-                                          allowsAnimation: allowsAnimation)
+            if wasPrioritized != disposition.isPrioritized {
+                reconcilePrioritizedPlacement(sessionID: id, wasPrioritized: wasPrioritized, now: now,
+                                              allowsAnimation: allowsAnimation)
+            }
         }
     }
 
@@ -1341,11 +1492,9 @@ final class SessionManager {
         if session.disposition.backburner != nil { session.state = .backburner }
     }
 
-    private func backburnerDisposition(for session: Session, now: Date) -> BackburnerDisposition {
-        let identity = session.agentSessionIdentity
-        let matching = sessions.filter {
-            $0.id == session.id || (identity.isPersistent && $0.agentSessionIdentity == identity)
-        }
+    private func backburnerDisposition(for session: Session, now: Date,
+                                       batch: DispositionBatch?) -> BackburnerDisposition {
+        let matching = dispositionRows(for: session, batch: batch)
         var observations: [String: BindingTurnObservation] = [:]
         for row in matching {
             observations.merge(row.bindingTurnObservations) { $0.merging($1) }
@@ -1456,6 +1605,7 @@ final class SessionManager {
             session.remoteHost = remoteHost?.isEmpty == true ? nil : remoteHost
             session.turnCount = source == .live && Self.isNewTurn(old: nil, new: session.state, event: event) ? 1 : 0
             sessions.append(session)
+            refreshScriptedWindowGroups()
             refreshBindingsRevealingHidden(at: sessions.count - 1, event: event, bindingID: bindingID)
             // Reconcile against the stored (now-bound) element, not the local copy, so a
             // focus event that arrived before this remote session existed can resolve.
@@ -1507,9 +1657,10 @@ final class SessionManager {
         if let focusedID = focusedSessionID,
            session.terminalSessionID == focusedID || session.id == focusedID
            || session.terminalSessionID.hasSuffix(":\(focusedID)") {
+            setFocusedSession(focusedID, fromCycle: isFocusFromCycle)
             cyclingState = cyclingEngine.syncStateToFocus(
                 sessions: sessions,
-                focusedSessionID: focusedID,
+                focusedSessionID: rememberedFocusID,
                 state: cyclingState
             )
         }
@@ -1517,14 +1668,32 @@ final class SessionManager {
 
     @MainActor
     func updateSessionState(
-        terminalSessionID: String, state: SessionState, now: Date = Date(), allowsAutomation: Bool = true
+        sessionID: String,
+        state: SessionState,
+        now: Date = Date(),
+        allowsAutomation: Bool = true
     ) {
-        guard let index = sessions.firstIndex(where: { $0.id == terminalSessionID }) else { return }
+        updateSessionState(
+            sessionID: sessionID, state: state, now: now,
+            effects: TransitionEffects(allowsAutomation: allowsAutomation, allowsAnimation: true)
+        )
+    }
+
+    @MainActor
+    private func updateSessionState(
+        sessionID: String,
+        state: SessionState,
+        now: Date,
+        effects: TransitionEffects,
+        batch: DispositionBatch? = nil
+    ) {
+        guard let index = sessionIndex(for: sessionID, batch: batch) else { return }
         let oldState = sessions[index].state
         if state == .backburner || oldState == .backburner || state == .idle {
             var disposition = sessions[index].disposition
             if state == .backburner {
-                disposition.backburner = disposition.backburner ?? backburnerDisposition(for: sessions[index], now: now)
+                disposition.backburner = disposition.backburner
+                    ?? backburnerDisposition(for: sessions[index], now: now, batch: batch)
             } else {
                 disposition.backburner = nil
             }
@@ -1532,15 +1701,14 @@ final class SessionManager {
                 sessions[index].transientDispositionOverrides.backburner = .set(disposition.backburner)
             }
             synchronizeDisposition(
-                disposition, sessionID: terminalSessionID, wakeState: state, now: now,
-                allowsAutomation: allowsAutomation
+                disposition, sessionID: sessionID, wakeState: state, now: now,
+                allowsAutomation: effects.allowsAutomation, allowsAnimation: effects.allowsAnimation, batch: batch
             )
         }
-        guard let session = sessions.first(where: { $0.id == terminalSessionID }) else { return }
-        if session.state != state {
+        if let index = sessionIndex(for: sessionID, batch: batch), sessions[index].state != state {
             applyStateChange(
-                sessionID: terminalSessionID, from: session.state, to: state, now: now,
-                allowsAutomation: allowsAutomation
+                at: index, from: sessions[index].state, to: state, now: now,
+                allowsAutomation: effects.allowsAutomation, allowsAnimation: effects.allowsAnimation
             )
         }
     }
@@ -1552,13 +1720,17 @@ final class SessionManager {
         paneIndex: Int,
         paneCount: Int
     ) {
+        let windowGroup = windowName ?? Self.unknownWindowGroup
+        var changedWindowGroup = false
         // Update all sessions sharing this iTerm2 session (multiple tmux panes may share one)
         for index in sessions.indices where sessions[index].terminalSessionID == terminalSessionID {
+            changedWindowGroup = changedWindowGroup || Self.windowGroupKey(for: sessions[index]) != windowGroup
             sessions[index].terminalTabName = tabName
             sessions[index].terminalWindowName = windowName
             sessions[index].paneIndex = paneIndex
             sessions[index].paneCount = paneCount
         }
+        if changedWindowGroup { refreshScriptedWindowGroups() }
     }
 
     func renameSession(terminalSessionID: String, customName: String?) {
@@ -1603,12 +1775,18 @@ final class SessionManager {
         let matching = sessions.filter {
             Session.matchesTerminalID($0.terminalSessionID, reportedID: terminalSessionID)
         }
+        guard !matching.isEmpty else { return }
         for session in matching {
-            removeSession(sessionID: session.id, now: now)
+            removeSession(sessionID: session.id, now: now, refreshWindowGroups: false)
         }
+        refreshScriptedWindowGroups()
     }
 
     func removeSession(sessionID: String, now: Date = Date()) {
+        removeSession(sessionID: sessionID, now: now, refreshWindowGroups: true)
+    }
+
+    private func removeSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
         let wasActivationTarget = activationTarget == sessionID
         if wasActivationTarget { endActivation() }
         animationController.cancel(sessionID: sessionID)
@@ -1623,12 +1801,15 @@ final class SessionManager {
                 logInfo(.session, "Session removed: \(name)")
             }
             sessions.remove(at: index)
+            if refreshWindowGroups { refreshScriptedWindowGroups() }
         }
         if focusedSessionID == sessionID {
             setFocusedSession(cycleOriginToRestore(
                 removedSessionID: sessionID,
                 wasActivationTarget: wasActivationTarget
             ), fromCycle: isFocusFromCycle)
+        } else if rememberedFocus?.id == sessionID {
+            setFocusedSession(focusedSessionID, fromCycle: isFocusFromCycle)
         }
         if lastActiveSessionID == sessionID {
             lastActiveSessionID = nil
@@ -1665,6 +1846,7 @@ final class SessionManager {
         commitInProgressBusyTime(now: now)
         sessions.forEach { animationController.cancel(sessionID: $0.id) }
         sessions = []
+        scriptedWindowGroupOrder = nil
         setFocusedSession(nil)
         liveFocus = nil
         hideSuppression = nil
@@ -1699,28 +1881,39 @@ final class SessionManager {
     private func resolveEffectiveFocus(
         wasTerminalFrontmost: Bool,
         direction: String
-    ) -> (effectiveFocusID: String?, earlyReturn: Session?) {
+    ) -> (effectiveFocusID: String?, paneFocusID: String?, earlyReturn: Session?) {
         clearUnfocusedHiddenAnchor()
-        let effectiveFocusID = isFocusedSessionHidden ? focusedSessionID : (lastActiveSessionID ?? focusedSessionID)
+        let anchor = isFocusedSessionHidden ? nil : lastActiveSessionID
+        let focused = anchor == nil ? resolvedFocusedSession : nil
+        let paneFocusID: String? = if let anchor {
+            anchor
+        } else if let focused, focused.id == cycleSelectedFocusID {
+            nil
+        } else {
+            focusedSessionID
+        }
+        let effectiveFocusID = anchor ?? focused?.id ?? focusedSessionID
         if lastActiveSessionID != nil {
             lastActiveSessionID = nil
         }
 
-        let focusedIsTracked = effectiveFocusID.map { matchesTrackedSession($0) } ?? false
+        let focusedIsTracked = focused != nil || effectiveFocusID.map(matchesTrackedSession) == true
         if let focusedID = effectiveFocusID, !wasTerminalFrontmost || !focusedIsTracked {
-            let cyclable = cyclableSessions
-            if let session = cyclable.first(where: {
-                $0.id == focusedID || $0.terminalSessionID == focusedID
-            }) {
+            let returnTarget: Session? = if let focused, focused.isCycleEligible {
+                focused
+            } else {
+                sessions.first { $0.isCycleEligible && ($0.id == focusedID || $0.terminalSessionID == focusedID) }
+            }
+            if let session = returnTarget {
                 logDebug(
                     .hotkey,
                     "cycle\(direction): returning to focused session \(session.id) (terminalFrontmost=\(wasTerminalFrontmost), focusedIsTracked=\(focusedIsTracked))"
                 )
-                setFocusedSession(session.id, fromCycle: true)
-                return (effectiveFocusID, session)
+                recordCycleFocus(session.id)
+                return (effectiveFocusID, paneFocusID, session)
             }
         }
-        return (effectiveFocusID, nil)
+        return (effectiveFocusID, paneFocusID, nil)
     }
 
     private func clearUnfocusedHiddenAnchor() {
@@ -1737,7 +1930,7 @@ final class SessionManager {
     }
 
     func cycleForward(wasTerminalFrontmost: Bool = true, now: Date = Date()) -> Session? {
-        let (effectiveFocusID, earlyReturn) = resolveEffectiveFocus(
+        let (effectiveFocusID, paneFocusID, earlyReturn) = resolveEffectiveFocus(
             wasTerminalFrontmost: wasTerminalFrontmost, direction: "Forward"
         )
         if let session = earlyReturn { return session }
@@ -1749,8 +1942,8 @@ final class SessionManager {
         )
 
         let startsAtHead = queueOrderMode.reordersQueue && sessions.contains {
-            ($0.id == effectiveFocusID || $0.terminalSessionID == effectiveFocusID)
-                && ($0.state == .working || $0.state == .compacting)
+            ($0.id == effectiveFocusID || $0.terminalSessionID == paneFocusID)
+                && SectionType(from: $0.state) == .working
         }
         let result = cyclingEngine.cycleForward(
             sessions: sessions,
@@ -1766,7 +1959,7 @@ final class SessionManager {
         )
 
         if let target = result.targetSession {
-            setFocusedSession(target.id, fromCycle: true)
+            recordCycleFocus(target.id)
             lastCycleStep = (target.id, effectiveFocusID)
             lastForwardCycle = if let effectiveFocusID, effectiveFocusID != target.id {
                 (target.id, effectiveFocusID, now)
@@ -1784,18 +1977,14 @@ final class SessionManager {
         guard let step = lastForwardCycle else { return nil }
         defer { lastForwardCycle = nil }
         guard now.timeIntervalSince(step.at) <= Self.cycleBackUndoWindow,
-              let focusedID = focusedSessionID,
-              sessions.contains(where: {
-                  ($0.id == step.targetID || $0.terminalSessionID == step.targetID)
-                      && ($0.id == focusedID || $0.terminalSessionID == focusedID)
-              }),
+              rememberedFocusID == step.targetID,
               let origin = sessions.first(where: {
                   $0.id == step.originID || $0.terminalSessionID == step.originID
               }),
               !origin.isHidden, origin.state != .backburner else { return nil }
         lastActiveSessionID = nil
-        lastCycleStep = (origin.id, focusedID)
-        setFocusedSession(origin.id, fromCycle: true)
+        lastCycleStep = (origin.id, step.targetID)
+        recordCycleFocus(origin.id)
         cyclingState = cyclingEngine.syncStateToFocus(
             sessions: sessions,
             focusedSessionID: focusedSessionID,
@@ -1807,7 +1996,7 @@ final class SessionManager {
 
     func cycleBackward(wasTerminalFrontmost: Bool = true) -> Session? {
         lastForwardCycle = nil
-        let (effectiveFocusID, earlyReturn) = resolveEffectiveFocus(
+        let (effectiveFocusID, _, earlyReturn) = resolveEffectiveFocus(
             wasTerminalFrontmost: wasTerminalFrontmost, direction: "Backward"
         )
         if let session = earlyReturn { return session }
@@ -1832,7 +2021,7 @@ final class SessionManager {
         )
 
         if let target = result.targetSession {
-            setFocusedSession(target.id, fromCycle: true)
+            recordCycleFocus(target.id)
             lastCycleStep = (target.id, effectiveFocusID)
         }
         return result.targetSession
@@ -1846,8 +2035,9 @@ final class SessionManager {
             return baseName
         }
 
-        // Sort by paneIndex for stable, deterministic numbering
-        let sorted = sessionsWithSameName.sorted { $0.paneIndex < $1.paneIndex }
+        let sorted = sessionsWithSameName.sorted {
+            ($0.paneIndex, $0.startedAt, $0.id) < ($1.paneIndex, $1.startedAt, $1.id)
+        }
         if let index = sorted.firstIndex(where: { $0.id == session.id }) {
             return "\(baseName) (\(index + 1))"
         }
@@ -1855,7 +2045,7 @@ final class SessionManager {
     }
 
     func backburnerSession(terminalSessionID: String, now: Date = Date()) {
-        updateSessionState(terminalSessionID: terminalSessionID, state: .backburner, now: now)
+        updateSessionState(sessionID: terminalSessionID, state: .backburner, now: now)
     }
 
     @discardableResult
@@ -1916,15 +2106,134 @@ final class SessionManager {
     }
 
     func reactivateSession(terminalSessionID: String) {
-        updateSessionState(terminalSessionID: terminalSessionID, state: .idle)
+        updateSessionState(sessionID: terminalSessionID, state: .idle)
     }
 
     @MainActor
     func reactivateAllBackburnered(allowsAutomation: Bool = true) {
-        dispositionStore.clearBackburners()
-        let backburneredIDs = sessions.filter { $0.state == .backburner }.map(\.id)
-        for id in backburneredIDs {
-            updateSessionState(terminalSessionID: id, state: .idle, allowsAutomation: allowsAutomation)
+        reactivateAllBackburnered(effects: TransitionEffects(allowsAutomation: allowsAutomation, allowsAnimation: true))
+    }
+
+    @MainActor
+    private func reactivateAllBackburnered(effects: TransitionEffects) {
+        dispositionStore.withBatch {
+            dispositionStore.clearBackburners()
+            applyBatchState(.idle, to: sessions.filter { $0.state == .backburner }, effects: effects)
+        }
+    }
+
+    private static func batchInitiatorIDs(in selected: [Session]) -> [String] {
+        var conversations: Set<AgentSessionIdentity> = []
+        return selected.compactMap { session in
+            let identity = session.agentSessionIdentity
+            if identity.isPersistent, !conversations.insert(identity).inserted { return nil }
+            return session.id
+        }
+    }
+
+    @MainActor
+    private func applyBatchState(_ state: SessionState, to selected: [Session], effects: TransitionEffects) {
+        let ids = Self.batchInitiatorIDs(in: selected)
+        guard !ids.isEmpty else { return }
+        let now = Date()
+        let selectedIdentities = Set(selected.map(\.agentSessionIdentity).filter(\.isPersistent))
+        let selectedConversationRows = sessions.filter { selectedIdentities.contains($0.agentSessionIdentity) }
+        let rowsByIdentity = Dictionary(grouping: selectedConversationRows, by: \.agentSessionIdentity)
+        let stationaryIndices = queueOrderMode.reordersQueue ? [:] : Dictionary(
+            sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }
+        )
+        let batch = DispositionBatch(rowsByIdentity: rowsByIdentity, stationaryIndices: stationaryIndices)
+        dispositionStore.withBatch {
+            dailyStats.withBatch {
+                for id in ids {
+                    updateSessionState(sessionID: id, state: state, now: now, effects: effects, batch: batch)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+extension SessionManager {
+    func execute(_ command: ScriptCommand) throws -> ScriptSnapshot {
+        switch command {
+        case .list:
+            break
+        case let .order(ids):
+            try orderFromScript(ids)
+        case let .backburner(selection):
+            let selected = try selectForScript(selection)
+            applyScriptedState(.backburner, to: selected.filter { $0.state != .backburner })
+        case .reactivate(.all):
+            preserveScriptNavigation {
+                reactivateAllBackburnered(effects: .scripted)
+            }
+        case let .reactivate(selection):
+            let selected = try selectForScript(selection)
+            applyScriptedState(.idle, to: selected.filter { $0.state == .backburner })
+        }
+        return ScriptSnapshot(mode: queueOrderMode, sessions: sessions)
+    }
+
+    private func orderFromScript(_ ids: [UUID]) throws {
+        guard Set(ids).count == ids.count else { throw ScriptError.invalidRequest }
+        let currentRows = Dictionary(uniqueKeysWithValues: sessions.map { ($0.scriptID, $0) })
+        let ordered = ids.compactMap { currentRows[$0] }
+        guard ordered.count == sessions.count, ordered.count == ids.count else { throw ScriptError.staleSessions }
+
+        preserveScriptNavigation {
+            let settings = QueueOrderSettings.stored()
+            lastAppliedQueueSettings = settings
+            animationController.cancelAll()
+
+            switch settings.mode {
+            case .fair, .prio:
+                scriptedWindowGroupOrder = nil
+                let grouped = Self.sessionsByStateSection(ordered)
+                sessions = Self.queueSections.flatMap { grouped[$0] ?? [] }
+            case .static:
+                scriptedWindowGroupOrder = nil
+                sessions = ordered
+            case .grouped:
+                let groups = Dictionary(grouping: ordered, by: Self.windowGroupKey)
+                let keys = Self.windowGroupOrder(in: ordered)
+                scriptedWindowGroupOrder = keys.isEmpty ? nil : keys
+                sessions = keys.flatMap { groups[$0] ?? [] }
+            }
+        }
+    }
+
+    private func selectForScript(_ selection: ScriptSelection) throws -> [Session] {
+        switch selection {
+        case .all:
+            return sessions
+        case let .ids(ids):
+            let requestedIDs = Set(ids)
+            guard requestedIDs.count == ids.count else { throw ScriptError.invalidRequest }
+            let selected = sessions.filter { requestedIDs.contains($0.scriptID) }
+            guard selected.count == ids.count else { throw ScriptError.staleSessions }
+            return selected
+        }
+    }
+
+    private func applyScriptedState(_ state: SessionState, to selected: [Session]) {
+        guard !selected.isEmpty else { return }
+        preserveScriptNavigation {
+            applyBatchState(state, to: selected, effects: .scripted)
+        }
+    }
+
+    private func preserveScriptNavigation(_ update: () -> Void) {
+        let currentID = currentCyclableSession?.id
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            update()
+            let cyclable = cyclableSessions
+            let fallbackIndex = cyclable.isEmpty ? 0 : cyclingState.currentIndex % cyclable.count
+            let index = cyclable.firstIndex { $0.id == currentID } ?? fallbackIndex
+            cyclingState = CyclingState(currentIndex: index)
+            scriptedQueueRevision &+= 1
         }
     }
 }

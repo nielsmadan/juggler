@@ -175,15 +175,11 @@ struct SessionMonitorView: View {
                 controller.ownerLabel = "Monitor"
                 repairSelection()
             }
-            .onChange(of: queueOrderMode) { _, newMode in
-                if let mode = QueueOrderMode(rawValue: newMode) {
-                    sessionManager.reorderForMode(mode)
-                }
+            .onChange(of: queueOrderMode) {
+                sessionManager.applyQueueOrderSettings()
             }
             .onChange(of: prioritizePermissionSessions) {
-                if let mode = QueueOrderMode(rawValue: queueOrderMode) {
-                    sessionManager.reorderForPermissionPriority(prioritizePermissionSessions, mode: mode)
-                }
+                sessionManager.applyQueueOrderSettings()
             }
             .onChange(of: selectionSource) { previous, current in
                 guard !sessionManager.isFocusFromCycle else { return }
@@ -195,8 +191,9 @@ struct SessionMonitorView: View {
                     )
                 }
             }
-            .onChange(of: sessionManager.focusedSessionID) { _, newFocusedID in
-                syncSelectionToFocus(newFocusedID)
+            .onChange(of: sessionManager.focusedSessionID) {
+                guard !sessionManager.isFocusFromCycle else { return }
+                updateSelection { controller.syncMonitorFocus(sessionManager: sessionManager) }
             }
             .onChange(of: sessionManager.revealedHiddenSessionID) { _, revealedID in
                 syncSelectionToFocus(revealedID)
@@ -375,10 +372,7 @@ struct SessionMonitorView: View {
                   let session = sessionManager.session(for: reveal) else { return }
             controller.setSelection(toSessionID: session.id, syncColor: false, sessionManager: sessionManager)
         } else {
-            controller.selectListedSession(
-                matching: sessionManager.focusedSessionID,
-                in: sessionManager.listedSessions
-            )
+            controller.syncMonitorFocus(sessionManager: sessionManager)
         }
     }
 

@@ -103,8 +103,7 @@ struct HiddenSessionPresentationTests {
 
     @Test func hidingConversationSkipsItsOtherHiddenRows() {
         let manager = TestFixtures.isolatedSessionManager()
-        var duplicate = makeSession("duplicate")
-        duplicate.agentSessionID = "selected"
+        let duplicate = makeSession("duplicate", agentSessionID: "selected")
         manager.testSetSessions([makeSession("selected"), duplicate, makeSession("next")])
         let controller = SessionListController()
         controller.setSelection(toSessionID: "selected", syncColor: false)

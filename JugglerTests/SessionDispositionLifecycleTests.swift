@@ -135,7 +135,7 @@ struct SessionDispositionLifecycleTests {
 
     @Test func duplicatesSynchronizeAndWriteOncePerDispositionChange() throws {
         let suite = "JugglerTests.DispositionCounting.\(UUID().uuidString)"
-        let defaults = try #require(DispositionCountingDefaults(suiteName: suite))
+        let defaults = try #require(SessionStoreCountingDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let manager = TestFixtures.isolatedSessionManager(dispositionStore: SessionDispositionStore(defaults: defaults))
         receive(manager, turns: 4)

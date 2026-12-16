@@ -166,14 +166,16 @@ enum TestFixtures {
 }
 
 /// Shared helper for constructing a minimal `Session` in tests.
-/// The `id` string is used for both `agentSessionID` and `terminalSessionID`,
-/// and `projectPath` is derived as `/test/{id}` so sessions are easy to spot in failures.
-func makeSession(_ id: String, state: SessionState = .idle) -> Session {
+/// The `id` string supplies the terminal ID, default conversation ID, and fixture path.
+func makeSession(
+    _ id: String, state: SessionState = .idle, terminalType: TerminalType = .iterm2, agent: String = "claude-code",
+    agentSessionID: String? = nil
+) -> Session {
     Session(
-        agentSessionID: id,
+        agentSessionID: agentSessionID ?? id,
         terminalSessionID: id,
-        terminalType: .iterm2,
-        agent: "claude-code",
+        terminalType: terminalType,
+        agent: agent,
         projectPath: "/test/\(id)",
         terminalTabName: nil,
         terminalWindowName: nil,
@@ -199,11 +201,13 @@ enum TestDefaults {
     }
 }
 
-final nonisolated class DispositionCountingDefaults: UserDefaults, @unchecked Sendable {
+final nonisolated class SessionStoreCountingDefaults: UserDefaults, @unchecked Sendable {
     var dispositionWrites = 0
+    var busyStatsWrites = 0
 
     override func set(_ value: Any?, forKey defaultName: String) {
         if defaultName == AppStorageKeys.sessionDispositions { dispositionWrites += 1 }
+        if defaultName == AppStorageKeys.dailyBusyStats { busyStatsWrites += 1 }
         super.set(value, forKey: defaultName)
     }
 }

@@ -59,7 +59,9 @@ With tracked rows that are all hidden and Show Hidden off, it shows **"All Sessi
 A single bar at the top combines the queue mode picker with five toggle buttons:
 
 - **Queue mode picker**: Fair / Prio / Static / Grouped.
-- **Permission First** (`hand.raised.fill`) - In Fair and Prio modes, keep permission sessions above idle sessions. The control is disabled in Static and Grouped modes, which preserve fixed session ordering.
+- **Permission First** (`hand.raised.fill`) - In Fair and Prio modes, place permission sessions above idle
+  sessions during normal queue updates. Static and Grouped disable this control. Scripts can set the order
+  directly within each mode. [Scripted queue actions](cycle-sessions.md#scripted-queue-actions)
 - **Auto-advance** (`forward.fill`) - Go to the next session when the current one goes busy.
 - **Auto-restart** (`autostartstop`) - When all sessions are busy and one becomes idle, jump to it.
 - **Beacon** (`light.panel`) - Show the session-name beacon when cycling.

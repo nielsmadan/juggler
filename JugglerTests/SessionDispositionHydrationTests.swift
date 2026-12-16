@@ -72,7 +72,7 @@ struct SessionDispositionHydrationTests {
 
     @Test func increaseOnLowerCountBindingWakesEveryDuplicateAndWritesOnce() async throws {
         let suite = "JugglerTests.BindingWakeWrites.\(UUID().uuidString)"
-        let defaults = try #require(DispositionCountingDefaults(suiteName: suite))
+        let defaults = try #require(SessionStoreCountingDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let initial = manager(defaults: defaults)
         let ingress = server(for: initial)

@@ -156,7 +156,6 @@ struct SessionManagerTests {
         manager.reorderForPermissionPriority(true, mode: .fair)
         #expect(manager.sessions.map(\.terminalSessionID) == ["permission", "idleSecond", "idleFirst"])
 
-        UserDefaults.standard.set(false, forKey: AppStorageKeys.prioritizePermissionSessions)
         manager.reorderForPermissionPriority(false, mode: .fair)
 
         #expect(manager.sessions.map(\.terminalSessionID) == ["idleFirst", "permission", "idleSecond"])

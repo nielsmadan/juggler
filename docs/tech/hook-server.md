@@ -14,10 +14,11 @@ The HookServer is an HTTP server running on `localhost:7483` that receives state
 ## Port override and test instances
 
 `TestInstanceConfig` (`Models/TestInstanceConfig.swift`) reads an optional `hookPort` default,
-usually passed as the `-hookPort <n>` launch argument. A valid port moves three things together:
-the HookServer listener, the sink URL Juggler registers with hooklinesinker, and the iTerm2
-daemon socket, which becomes `iterm2_daemon_<port>.sock`. Without the override they are 7483 and
-`iterm2_daemon.sock`.
+usually passed as the `-hookPort <n>` launch argument. A valid override changes the HookServer
+listener and the sink URL Juggler registers with hooklinesinker from port 7483 to the supplied
+port. It also changes the iTerm2 daemon filename from `iterm2_daemon.sock` to
+`iterm2_daemon_<port>.sock` and the [scripting socket](scripting.md) filename from
+`api.sock` to `api_<port>.sock`.
 
 Debug builds launched with `-performanceTesting` skip the single-instance check in
 `JugglerApp.swift`, so a test instance can run next to the user's Juggler. The

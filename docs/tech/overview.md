@@ -40,6 +40,9 @@ Juggler is a SwiftUI menu bar app that tracks Claude Code, OpenCode, Codex, Pi, 
                                 └─────────┘
 ```
 
+Local scripts send commands over a private Unix socket to `ScriptingServer`, which applies them
+through `SessionManager`.
+
 ## Components
 
 Source is under `Juggler/`, grouped by role. `ls` a folder for the full list; this section is
@@ -154,6 +157,7 @@ are the reusable lessons for anyone working in the affected area.
 - [Homebrew Distribution](homebrew.md) - Cask generation, tap migration, and uninstall behavior
 - [Releasing Juggler](release.md) - Version confirmation, installer pins, and publication
 - [Hook Server](hook-server.md) - HTTP API for hooks
+- [Local Scripting](scripting.md) - Unix-socket API for live session commands
 - [Claude Code Hooks](hooks.md) - Shell hook integration and payload contract
 - [OpenCode Plugin](opencode-plugin.md) - TypeScript plugin integration
 - [Codex Hooks](codex-hooks.md) - Codex hook integration and trust mechanism

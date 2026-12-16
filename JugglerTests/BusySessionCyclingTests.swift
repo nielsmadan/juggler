@@ -27,7 +27,7 @@ struct BusySessionCyclingTests {
         )
         manager.updateFocusedSession(terminalSessionID: "first")
 
-        manager.updateSessionState(terminalSessionID: "first", state: .working)
+        manager.updateSessionState(sessionID: "first", state: .working)
 
         #expect(manager.cyclableSessions.map(\.id) == ["next", "late"])
         #expect(manager.cycleForward()?.id == "next")
@@ -43,7 +43,7 @@ struct BusySessionCyclingTests {
         manager.testSetSessions([makeSession("before"), makeSession("current"), makeSession("after")])
         manager.updateFocusedSession(terminalSessionID: "current")
 
-        manager.updateSessionState(terminalSessionID: "current", state: .working)
+        manager.updateSessionState(sessionID: "current", state: .working)
 
         #expect(manager.cycleForward()?.id == "after")
     }

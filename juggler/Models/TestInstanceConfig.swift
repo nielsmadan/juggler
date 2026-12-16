@@ -17,4 +17,11 @@ nonisolated enum TestInstanceConfig {
         }
         return "iterm2_daemon.sock"
     }
+
+    static func scriptingSocketFilename(_ defaults: UserDefaults = .standard) -> String {
+        if let port = hookPortOverride(defaults) {
+            return "api_\(port).sock"
+        }
+        return "api.sock"
+    }
 }

@@ -16,7 +16,7 @@ struct CycleBackUndoTests {
     private func forwardToB(_ manager: SessionManager, at t: Date) {
         UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
         #expect(manager.cycleForward(now: t)?.id == "B")
-        manager.updateSessionState(terminalSessionID: "A", state: .working, allowsAutomation: false)
+        manager.updateSessionState(sessionID: "A", state: .working, allowsAutomation: false)
     }
 
     @Test func undoWithinWindowReturnsToTheBusyOrigin() {

@@ -32,8 +32,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         SessionManager.shared.commitInProgressBusyTime()
         Task {
+            async let stopScripting: Void = ScriptingServer.shared.stop()
             await TerminalBridgeRegistry.shared.stopAll()
             await HookServer.shared.stop()
+            await stopScripting
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -117,6 +119,7 @@ struct JugglerApp: App {
         NotificationManager.shared.start()
         NotificationManager.shared.requestPermission()
 
+        Task { await startScriptingServer() }
         Task {
             await TerminalBridgeRegistry.shared.register(ITerm2Bridge.shared, for: .iterm2)
             await TerminalBridgeRegistry.shared.register(KittyBridge.shared, for: .kitty)
@@ -125,6 +128,7 @@ struct JugglerApp: App {
             await registerStatusConsumer()
             try? await HookServer.shared.start()
             await hydrateRunningSessions()
+            await ScriptingServer.shared.markReady()
             // Only start bridges if onboarding is complete (avoids early permission prompt)
             if UserDefaults.standard.bool(forKey: AppStorageKeys.hasCompletedOnboarding) {
                 // Refresh any installed hook/plugin that a prior app version left stale on disk,
@@ -180,10 +184,22 @@ struct JugglerApp: App {
     }
 }
 
+private func startScriptingServer() async {
+    do {
+        try await ScriptingServer.shared.start()
+    } catch is CancellationError {
+        return
+    } catch {
+        logWarning(.session, "Scripting server failed to start: \(error.localizedDescription)")
+    }
+}
+
+private let startupHookCommandTimeout: Duration = .seconds(15)
+
 /// Registers Juggler as a hooklinesinker status consumer so installed hooks fan events out to
 /// this instance's `/hook` port.
 private func registerStatusConsumer() async {
-    let result = await HooklinesinkerClient.shared.installConsumer()
+    let result = await HooklinesinkerClient.shared.installConsumer(timeout: startupHookCommandTimeout)
     let summary = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
     await MainActor.run {
         if result.isSuccess {
@@ -205,7 +221,7 @@ private func hydrateRunningSessions() async {
         return
     }
     do {
-        let sessions = try await HooklinesinkerClient.shared.sessions()
+        let sessions = try await HooklinesinkerClient.shared.sessions(timeout: startupHookCommandTimeout)
         await HookServer.shared.hydrate(from: sessions)
         await MainActor.run {
             logInfo(.hooks, "Hydrated \(sessions.statuses.count) running session(s) from hooklinesinker")

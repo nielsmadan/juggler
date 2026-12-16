@@ -184,6 +184,33 @@ struct SessionDispositionStoreTests {
         #expect(UserDefaults.standard.data(forKey: AppStorageKeys.sessionDispositions) == before)
     }
 
+    @Test func nestedBatchFlushesAllDispositionChangesAtTheEnd() throws {
+        let suite = "JugglerTests.DispositionCounting.Batch"
+        let defaults = try #require(SessionStoreCountingDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SessionDispositionStore(defaults: defaults)
+        let other = AgentSessionIdentity(agent: "codex", agentSessionID: "other")
+        let hidden = SessionDisposition(isHidden: true)
+        let prioritized = SessionDisposition(isHidden: false, isPrioritized: true)
+
+        store.withBatch {
+            store.setDisposition(hidden, for: key)
+            store.withBatch {
+                store.setDisposition(prioritized, for: other)
+            }
+            #expect(store.dispositions == [key: hidden, other: prioritized])
+            #expect(defaults.dispositionWrites == 0)
+        }
+        #expect(defaults.dispositionWrites == 1)
+        #expect(SessionDispositionStore(defaults: defaults).dispositions == [key: hidden, other: prioritized])
+
+        store.withBatch {
+            store.setDisposition(hidden, for: key)
+        }
+        #expect(defaults.dispositionWrites == 1)
+    }
+
     @Test func sessionEqualityIncludesDispositionWhileCodableOmitsIt() throws {
         let original = makeSession("pane")
         var hidden = original

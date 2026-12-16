@@ -7,17 +7,22 @@ final class SessionListController {
         let currentSessionID: String?
         let listedSessionIDs: [String]
         let hiddenSessionIDs: Set<String>
+        let scriptedQueueRevision: Int
 
-        init(currentSessionID: String?, listedSessions: [Session]) {
+        init(currentSessionID: String?, listedSessions: [Session], scriptedQueueRevision: Int = 0) {
             self.currentSessionID = currentSessionID
             listedSessionIDs = listedSessions.map(\.id)
             hiddenSessionIDs = Set(listedSessions.filter(\.isHidden).map(\.id))
+            self.scriptedQueueRevision = scriptedQueueRevision
         }
 
         init(sessionManager: SessionManager) {
             let listed = sessionManager.listedSessions
-            let focused = SessionListController.listedSession(matching: sessionManager.focusedSessionID, in: listed)
-            self.init(currentSessionID: focused?.id ?? sessionManager.currentSession?.id, listedSessions: listed)
+            let focused = SessionListController.monitorFocusedSession(sessionManager: sessionManager, in: listed)
+            self.init(
+                currentSessionID: focused?.id ?? sessionManager.currentSession?.id,
+                listedSessions: listed, scriptedQueueRevision: sessionManager.scriptedQueueRevision
+            )
         }
     }
 
@@ -128,10 +133,29 @@ final class SessionListController {
             ?? sessions.first(where: { $0.terminalSessionID == id || $0.terminalSessionID.hasSuffix(":\(id)") })
     }
 
+    private static func resolvedListedFocus(sessionManager: SessionManager, in listed: [Session]) -> Session? {
+        guard let id = sessionManager.resolvedFocusedSession?.id else { return nil }
+        return listed.first { $0.id == id }
+    }
+
+    private static func monitorFocusedSession(sessionManager: SessionManager, in listed: [Session]) -> Session? {
+        resolvedListedFocus(sessionManager: sessionManager, in: listed)
+            ?? listedSession(matching: sessionManager.focusedSessionID, in: listed)
+    }
+
+    func syncMonitorFocus(sessionManager: SessionManager) {
+        guard let focused = Self.monitorFocusedSession(
+            sessionManager: sessionManager,
+            in: sessionManager.listedSessions
+        )
+        else { return }
+        setSelection(toSessionID: focused.id, sessionManager: sessionManager)
+    }
+
     func syncPopoverSelection(sessionManager: SessionManager) {
         let listed = sessionManager.listedSessions
         syncSelection(sessions: listed, clearsColorWhenEmpty: false)
-        let target = Self.listedSession(matching: sessionManager.focusedSessionID, in: listed)
+        let target = Self.resolvedListedFocus(sessionManager: sessionManager, in: listed)
             ?? Self.listedSession(matching: sessionManager.currentReferenceSessionID, in: listed)
         if let target { setSelection(toSessionID: target.id, syncColor: false) }
     }
@@ -139,7 +163,8 @@ final class SessionListController {
     func syncCurrentSelection(from previous: SelectionSource, to current: SelectionSource, sessions: [Session]) {
         guard previous.currentSessionID != current.currentSessionID,
               previous.listedSessionIDs == current.listedSessionIDs,
-              previous.hiddenSessionIDs == current.hiddenSessionIDs else { return }
+              previous.hiddenSessionIDs == current.hiddenSessionIDs,
+              previous.scriptedQueueRevision == current.scriptedQueueRevision else { return }
         selectListedSession(matching: current.currentSessionID, in: sessions)
     }
 
