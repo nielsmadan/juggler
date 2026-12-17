@@ -12,9 +12,8 @@ struct ScriptingServerTests {
         try await ScriptingTestFixture.withServer(sessions: [first, second], ready: false) { server, path in
             let pending = try await ScriptingTestFixture.curl(
                 path,
-                route: "backburner",
-                method: "POST",
-                body: #"{"all":true}"#
+                method: "PATCH",
+                body: #"{"all":true,"backburnered":true}"#
             )
             #expect(pending.status == 503)
             #expect(try pending.error() == "not_ready")
@@ -38,8 +37,11 @@ struct ScriptingServerTests {
             )
             #expect(stale.status == 409)
             #expect(try stale.error() == "stale_sessions")
-            let repeated = try await ScriptingTestFixture.curl(path, route: "backburner", method: "POST",
-                                                               body: Self.ids(first.scriptID, first.scriptID))
+            let repeated = try await ScriptingTestFixture.curl(
+                path,
+                method: "PATCH",
+                body: Self.patchIDs([first.scriptID, first.scriptID], fields: #""backburnered":true"#)
+            )
             #expect(repeated.status == 400)
             #expect(try repeated.error() == "invalid_request")
             let current = try await ScriptingTestFixture.curl(path)
@@ -60,15 +62,13 @@ struct ScriptingServerTests {
         try await ScriptingTestFixture.withServer(sessions: [first, second]) { _, path in
             async let left = ScriptingTestFixture.curl(
                 path,
-                route: "backburner",
-                method: "POST",
-                body: Self.ids(first.scriptID)
+                method: "PATCH",
+                body: Self.patchIDs([first.scriptID], fields: #""backburnered":true"#)
             )
             async let right = ScriptingTestFixture.curl(
                 path,
-                route: "backburner",
-                method: "POST",
-                body: Self.ids(second.scriptID)
+                method: "PATCH",
+                body: Self.patchIDs([second.scriptID], fields: #""backburnered":true"#)
             )
             let replies = try await [left, right]
             let changed = try replies.map { try $0.rows().filter { $0.state == "backburner" }.map(\.id) }
@@ -79,9 +79,8 @@ struct ScriptingServerTests {
 
             let reactivated = try await ScriptingTestFixture.curl(
                 path,
-                route: "reactivate",
-                method: "POST",
-                body: #"{"all":true}"#
+                method: "PATCH",
+                body: #"{"all":true,"backburnered":false}"#
             )
             #expect(reactivated.status == 200)
             #expect(try reactivated.rows().map(\.state) == ["idle", "idle"])
@@ -91,8 +90,8 @@ struct ScriptingServerTests {
     @Test func fragmentedAndTruncatedBodiesAreHandledOnTheSocket() async throws {
         let row = makeSession("target")
         try await ScriptingTestFixture.withServer(sessions: [row]) { _, path in
-            let request = "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n"
-                + "Content-Type: application/json\r\nContent-Length: 12\r\n\r\n"
+            let request = "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\n"
+                + "Content-Type: application/json\r\nContent-Length: 32\r\n\r\n"
             let truncated = try RawScriptingSocket()
             try truncated.connect(to: path)
             try truncated.write(request + #"{"all":t"#)
@@ -105,8 +104,8 @@ struct ScriptingServerTests {
 
             let fragmented = try RawScriptingSocket()
             try fragmented.connect(to: path)
-            let body = String(repeating: " ", count: 16384) + #"{"all":true}"#
-            let header = "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n"
+            let body = String(repeating: " ", count: 16384) + #"{"all":true,"backburnered":true}"#
+            let header = "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\n"
                 + "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
             try fragmented.write(header + body)
             let goodResponse = try await Task.detached { try fragmented.readToEnd() }.value
@@ -145,8 +144,8 @@ struct ScriptingServerTests {
             let waiting = try RawScriptingSocket()
             try waiting.connect(to: path)
             try waiting.write(
-                "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n"
-                    + "Content-Type: application/json\r\nContent-Length: 12\r\nExpect: 100-continue\r\n\r\n"
+                "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\n"
+                    + "Content-Type: application/json\r\nContent-Length: 32\r\nExpect: 100-continue\r\n\r\n"
             )
             let rejected = try await Task.detached { try waiting.readToEnd() }.value
             #expect(rejected.hasPrefix("HTTP/1.1 417 "))
@@ -162,7 +161,7 @@ struct ScriptingServerTests {
             let oversized = try RawScriptingSocket()
             try oversized.connect(to: path)
             try oversized.write(
-                "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n"
+                "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\n"
                     + "Content-Type: application/json\r\nContent-Length: 1048577\r\n\r\n"
             )
             let tooLarge = try await Task.detached { try oversized.readToEnd() }.value
@@ -372,8 +371,96 @@ struct ScriptingServerTests {
         return false
     }
 
+    @Test func curlCoversSingleSessionMutationsDismissSendToBackAndControls() async throws {
+        let restore = preserveDefaults(
+            AppStorageKeys.queueOrderMode,
+            AppStorageKeys.prioritizePermissionSessions,
+            AppStorageKeys.autoAdvanceOnBusy,
+            AppStorageKeys.autoRestartOnIdle,
+            AppStorageKeys.beaconEnabled
+        )
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.prioritizePermissionSessions)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoRestartOnIdle)
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.beaconEnabled)
+
+        let first = makeSession("first")
+        let second = makeSession("second")
+        try await ScriptingTestFixture.withServer(sessions: [first, second]) { _, path in
+            let patched = try await ScriptingTestFixture.curl(
+                path,
+                route: first.scriptID.uuidString,
+                method: "PATCH",
+                body: #"{"customName":"Primary","note":"check PR","isPrioritized":true}"#
+            )
+            #expect(patched.status == 200)
+            let updatedFirst = try #require(patched.rows().first { $0.id == first.scriptID })
+            #expect(updatedFirst.customName == "Primary")
+            #expect(updatedFirst.note == "check PR")
+            #expect(updatedFirst.isPrioritized)
+
+            let sentBack = try await ScriptingTestFixture.curl(
+                path,
+                route: "\(first.scriptID.uuidString)/send-to-back",
+                method: "POST"
+            )
+            #expect(sentBack.status == 200)
+            #expect(try sentBack.rows().map(\.id) == [second.scriptID, first.scriptID])
+
+            let initialControls = try await ScriptingTestFixture.curl(path, path: "/v1/controls", method: "GET")
+            #expect(initialControls.status == 200)
+            #expect(try initialControls.controls() == ScriptingTestFixture.Controls(
+                mode: "fair",
+                permissionFirst: false,
+                autoNext: false,
+                autoRestart: false,
+                beacon: true,
+                showsHidden: false
+            ))
+
+            let controls = try await ScriptingTestFixture.curl(
+                path,
+                path: "/v1/controls",
+                method: "PATCH",
+                body: #"{"mode":"static","permissionFirst":true,"autoNext":true,"beacon":false,"showsHidden":true}"#
+            )
+            #expect(controls.status == 200)
+            #expect(try controls.controls() == ScriptingTestFixture.Controls(
+                mode: "static",
+                permissionFirst: true,
+                autoNext: true,
+                autoRestart: false,
+                beacon: false,
+                showsHidden: true
+            ))
+
+            let deleted = try await ScriptingTestFixture.curl(
+                path,
+                route: first.scriptID.uuidString,
+                method: "DELETE"
+            )
+            #expect(deleted.status == 200)
+            #expect(try deleted.rows().map(\.id) == [second.scriptID])
+
+            let dismissedAll = try await ScriptingTestFixture.curl(
+                path,
+                route: "dismiss",
+                method: "POST",
+                body: #"{"all":true}"#
+            )
+            #expect(dismissedAll.status == 200)
+            #expect(try dismissedAll.rows().isEmpty)
+        }
+    }
+
     private static func ids(_ ids: UUID...) -> String {
         #"{"ids":[\#(ids.map { "\"\($0)\"" }.joined(separator: ","))]}"#
+    }
+
+    private static func patchIDs(_ ids: [UUID], fields: String) -> String {
+        #"{"ids":[\#(ids.map { "\"\($0)\"" }.joined(separator: ","))],\#(fields)}"#
     }
 }
 

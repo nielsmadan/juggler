@@ -5,6 +5,7 @@ final class HiddenBindingStore {
     private var hiddenAt: [String: Date]
 
     private let defaults: UserDefaults
+    private let persistence = PersistenceBatch()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -21,25 +22,29 @@ final class HiddenBindingStore {
         for bindingID in bindingIDs {
             hiddenAt[bindingID] = date
         }
-        persist()
+        persistence.write(persist)
     }
 
     func reveal(_ bindingID: String) {
         guard hiddenAt.removeValue(forKey: bindingID) != nil else { return }
-        persist()
+        persistence.write(persist)
     }
 
     func revealAll() {
         guard !hiddenAt.isEmpty else { return }
         hiddenAt = [:]
-        persist()
+        persistence.write(persist)
     }
 
     func prune(keeping bindingIDs: Set<String>) {
         let kept = hiddenAt.filter { bindingIDs.contains($0.key) }
         guard kept.count != hiddenAt.count else { return }
         hiddenAt = kept
-        persist()
+        persistence.write(persist)
+    }
+
+    func withBatch(_ update: () -> Void) {
+        persistence.withBatch(update, flush: persist)
     }
 
     /// A record without a readable time cannot prove activity after the removal, so it stays hidden.

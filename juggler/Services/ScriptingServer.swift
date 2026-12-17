@@ -197,11 +197,11 @@ actor ScriptingServer {
             guard !isStopping, !Task.isCancelled else { return }
             guard isHydrated, ownedSocket != nil else { throw ScriptingAPI.Failure.notReady }
             let manager = sessionManager
-            let snapshot = try await MainActor.run {
+            let result = try await MainActor.run {
                 try Task.checkCancellation()
                 return try manager.execute(command)
             }
-            response = try ScriptingAPI.snapshotResponse(snapshot)
+            response = try ScriptingAPI.response(for: result)
         } catch let error as ScriptingAPI.Failure {
             response = error.response
         } catch ScriptError.invalidRequest {

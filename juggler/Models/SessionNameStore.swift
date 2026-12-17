@@ -8,6 +8,7 @@ struct SessionNameRecord: Codable, Equatable {
 final class SessionNameStore {
     private(set) var names: [SessionNoteKey: String]
     private let defaults: UserDefaults?
+    private let persistence = PersistenceBatch()
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
@@ -46,8 +47,12 @@ final class SessionNameStore {
         } else {
             names.removeValue(forKey: key)
         }
-        persist()
+        persistence.write(persist)
         return normalized
+    }
+
+    func withBatch(_ update: () -> Void) {
+        persistence.withBatch(update, flush: persist)
     }
 
     private func persist() {

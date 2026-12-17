@@ -204,10 +204,16 @@ enum TestDefaults {
 final nonisolated class SessionStoreCountingDefaults: UserDefaults, @unchecked Sendable {
     var dispositionWrites = 0
     var busyStatsWrites = 0
+    var customNameWrites = 0
+    var noteWrites = 0
+    var hiddenBindingWrites = 0
 
     override func set(_ value: Any?, forKey defaultName: String) {
         if defaultName == AppStorageKeys.sessionDispositions { dispositionWrites += 1 }
         if defaultName == AppStorageKeys.dailyBusyStats { busyStatsWrites += 1 }
+        if defaultName == AppStorageKeys.sessionCustomNames { customNameWrites += 1 }
+        if defaultName == AppStorageKeys.sessionNotes { noteWrites += 1 }
+        if defaultName == AppStorageKeys.hiddenSessionBindings { hiddenBindingWrites += 1 }
         super.set(value, forKey: defaultName)
     }
 }

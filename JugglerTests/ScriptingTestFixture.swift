@@ -11,6 +11,11 @@ enum ScriptingTestFixture {
         let agent: String
         let state: String
         let isHidden: Bool
+        let isPrioritized: Bool
+        let isFocused: Bool
+        let displayName: String
+        let customName: String?
+        let note: String?
 
         nonisolated init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -19,11 +24,26 @@ enum ScriptingTestFixture {
             agent = try container.decode(String.self, forKey: .agent)
             state = try container.decode(String.self, forKey: .state)
             isHidden = try container.decode(Bool.self, forKey: .isHidden)
+            isPrioritized = try container.decode(Bool.self, forKey: .isPrioritized)
+            isFocused = try container.decode(Bool.self, forKey: .isFocused)
+            displayName = try container.decode(String.self, forKey: .displayName)
+            customName = try container.decodeIfPresent(String.self, forKey: .customName)
+            note = try container.decodeIfPresent(String.self, forKey: .note)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, terminalSessionID, agent, state, isHidden
+            case id, terminalSessionID, agent, state, isHidden, isPrioritized, isFocused
+            case displayName, customName, note
         }
+    }
+
+    nonisolated struct Controls: Equatable, Sendable {
+        let mode: String
+        let permissionFirst: Bool
+        let autoNext: Bool
+        let autoRestart: Bool
+        let beacon: Bool
+        let showsHidden: Bool
     }
 
     nonisolated struct Snapshot: Decodable, Sendable {
@@ -51,6 +71,10 @@ enum ScriptingTestFixture {
 
         func rows() throws -> [Row] {
             try snapshot().sessions
+        }
+
+        func controls() throws -> Controls {
+            try JSONDecoder().decode(Controls.self, from: body)
         }
 
         func error() throws -> String? {
@@ -124,5 +148,21 @@ enum ScriptingTestFixture {
             let path = try #require(mkdtemp(start))
             return URL(fileURLWithPath: String(cString: path), isDirectory: true)
         }
+    }
+}
+
+extension ScriptingTestFixture.Controls: Decodable {
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decode(String.self, forKey: .mode)
+        permissionFirst = try container.decode(Bool.self, forKey: .permissionFirst)
+        autoNext = try container.decode(Bool.self, forKey: .autoNext)
+        autoRestart = try container.decode(Bool.self, forKey: .autoRestart)
+        beacon = try container.decode(Bool.self, forKey: .beacon)
+        showsHidden = try container.decode(Bool.self, forKey: .showsHidden)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, permissionFirst, autoNext, autoRestart, beacon, showsHidden
     }
 }

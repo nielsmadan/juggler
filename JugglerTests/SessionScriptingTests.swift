@@ -34,9 +34,29 @@ struct SessionScriptingTests {
         }
     }
 
+    private struct UnexpectedScriptResponse: Error {}
+
+    @discardableResult
+    private func executeSnapshot(_ command: ScriptCommand, in manager: SessionManager) throws -> ScriptSnapshot {
+        let response = try manager.execute(command)
+        guard case let .snapshot(snapshot) = response else {
+            throw UnexpectedScriptResponse()
+        }
+        return snapshot
+    }
+
+    @discardableResult
+    private func executeControls(_ command: ScriptCommand, in manager: SessionManager) throws -> ScriptControls {
+        let response = try manager.execute(command)
+        guard case let .controls(controls) = response else {
+            throw UnexpectedScriptResponse()
+        }
+        return controls
+    }
+
     @discardableResult
     private func order(_ panes: [String], in manager: SessionManager) throws -> ScriptSnapshot {
-        try manager.execute(.order(ids(panes, in: manager)))
+        try executeSnapshot(.order(ids(panes, in: manager)), in: manager)
     }
 
     @Test func snapshotEncodesOnlyCuratedFieldsAndResolvesITermLayoutAddresses() throws {
@@ -66,8 +86,9 @@ struct SessionScriptingTests {
         let ghostty = makeSession("ghostty", terminalType: .ghostty)
         let wezterm = makeSession("wezterm", terminalType: .wezterm)
         manager.testSetSessions([local, bound, unbound, bare, kitty, ghostty, wezterm])
+        manager.updateFocusedSession(terminalSessionID: local.id)
 
-        let snapshot = try manager.execute(.list)
+        let snapshot = try executeSnapshot(.list, in: manager)
         #expect(snapshot.mode == "static")
         #expect(snapshot.sessions.map(\.id) == [
             local.scriptID, bound.scriptID, unbound.scriptID, bare.scriptID, kitty.scriptID,
@@ -88,6 +109,10 @@ struct SessionScriptingTests {
         #expect(snapshot.sessions[0].terminalType == "iterm2")
         #expect(snapshot.sessions.map(\.tmuxPane) == ["%1", "%1", "%2", nil, nil, nil, nil])
         #expect(snapshot.sessions[0].displayName == "Display name")
+        #expect(snapshot.sessions[0].customName == "Display name")
+        #expect(snapshot.sessions[0].note == "Private note")
+        #expect(snapshot.sessions[0].isFocused)
+        #expect(snapshot.sessions.dropFirst().allSatisfy { !$0.isFocused })
         #expect(snapshot.sessions[0].projectPath == local.projectPath)
         #expect(snapshot.sessions[0].terminalWindowName == "Window")
         #expect(snapshot.sessions[0].isHidden && snapshot.sessions[0].isPrioritized)
@@ -96,10 +121,13 @@ struct SessionScriptingTests {
         let payload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         let rows = try #require(payload["sessions"] as? [[String: Any]])
         #expect(Set(rows[0].keys) == [
-            "id", "agent", "state", "isHidden", "isPrioritized", "terminalType", "terminalSessionID",
-            "layoutPaneID", "tmuxPane", "displayName", "projectPath", "terminalWindowName", "terminalTabName"
+            "id", "agent", "state", "isHidden", "isPrioritized", "isFocused", "terminalType", "terminalSessionID",
+            "layoutPaneID", "tmuxPane", "displayName", "customName", "note", "projectPath", "terminalWindowName",
+            "terminalTabName"
         ])
         #expect(rows[0]["terminalTabName"] as? String == "Tab")
+        #expect(rows[1]["customName"] == nil)
+        #expect(rows[1]["note"] == nil)
         #expect(rows[2]["layoutPaneID"] == nil)
         #expect(rows.map { $0["terminalType"] as? String } == [
             "iterm2", "iterm2", "iterm2", "iterm2", "kitty", "ghostty", "wezterm"
@@ -123,25 +151,25 @@ struct SessionScriptingTests {
         defer { restore() }
         let manager = TestFixtures.isolatedSessionManager()
         receive(manager, "pane", conversation: "")
-        let transient = try #require(manager.execute(.list).sessions.first).id
+        let transient = try #require(executeSnapshot(.list, in: manager).sessions.first).id
 
         receive(manager, "pane", conversation: "first", event: "Stop")
-        let filled = try #require(manager.execute(.list).sessions.first).id
+        let filled = try #require(executeSnapshot(.list, in: manager).sessions.first).id
         receive(manager, "pane", conversation: "first", event: "Stop")
-        #expect(try manager.execute(.list).sessions.first?.id == filled)
+        #expect(try executeSnapshot(.list, in: manager).sessions.first?.id == filled)
 
         receive(manager, "pane", conversation: "second")
-        let replaced = try #require(manager.execute(.list).sessions.first).id
+        let replaced = try #require(executeSnapshot(.list, in: manager).sessions.first).id
         manager.removeSession(sessionID: "pane")
         receive(manager, "pane", conversation: "second")
-        let reappeared = try #require(manager.execute(.list).sessions.first).id
+        let reappeared = try #require(executeSnapshot(.list, in: manager).sessions.first).id
         #expect(Set([transient, filled, replaced, reappeared]).count == 4)
         for stale in [transient, filled, replaced] {
             #expect(throws: ScriptError.staleSessions) {
-                try manager.execute(.backburner(.ids([stale])))
+                try manager.execute(.patchSessions(.ids([stale]), ScriptSessionPatch(backburnered: true)))
             }
         }
-        #expect(try manager.execute(.list).sessions.first?.state == "idle")
+        #expect(try executeSnapshot(.list, in: manager).sessions.first?.state == "idle")
     }
 
     @Test func invalidBatchesLeaveRowsDispositionsAndPendingAnimationsUntouched() throws {
@@ -163,26 +191,37 @@ struct SessionScriptingTests {
 
         for command in [
             ScriptCommand.order([tracked[0], tracked[0]]),
-            .backburner(.ids([idle, idle])),
-            .reactivate(.ids([shelved, shelved]))
+            .patchSessions(.ids([idle, idle]), ScriptSessionPatch(backburnered: true)),
+            .patchSessions(.ids([shelved, shelved]), ScriptSessionPatch(backburnered: false)),
+            .dismissSessions(.ids([idle, idle]))
         ] {
             #expect(throws: ScriptError.invalidRequest) { try manager.execute(command) }
         }
         for command in [
             ScriptCommand.order([tracked[0]]), .order(tracked + [unknown]),
             .order(Array(tracked.dropLast()) + [unknown]),
-            .backburner(.ids([idle, unknown])), .reactivate(.ids([shelved, unknown]))
+            .patchSessions(.ids([idle, unknown]), ScriptSessionPatch(backburnered: true)),
+            .patchSessions(.ids([shelved, unknown]), ScriptSessionPatch(backburnered: false)),
+            .dismissSessions(.ids([idle, unknown])),
+            .sendToBack(unknown)
         ] {
             #expect(throws: ScriptError.staleSessions) { try manager.execute(command) }
         }
-        #expect(try manager.execute(.backburner(.ids([]))).sessions.map(\.id) == tracked)
-        #expect(try manager.execute(.reactivate(.ids([]))).sessions.map(\.id) == tracked)
+        #expect(
+            try executeSnapshot(.patchSessions(.ids([]), ScriptSessionPatch(backburnered: true)), in: manager)
+                .sessions.map(\.id) == tracked
+        )
+        #expect(
+            try executeSnapshot(.patchSessions(.ids([]), ScriptSessionPatch(backburnered: false)), in: manager)
+                .sessions.map(\.id) == tracked
+        )
+        #expect(try executeSnapshot(.dismissSessions(.ids([])), in: manager).sessions.map(\.id) == tracked)
         #expect(manager.sessions == before)
         #expect(manager.dispositionStore.dispositions == dispositions)
         #expect(manager.animationController.downAnimation == animation)
 
         manager.clearAllSessions()
-        #expect(try manager.execute(.order([])).sessions.isEmpty)
+        #expect(try executeSnapshot(.order([]), in: manager).sessions.isEmpty)
     }
 
     @Test(arguments: [(QueueOrderMode.fair, "fair"), (.prio, "prio"), (.static, "static")])
@@ -364,7 +403,7 @@ struct SessionScriptingTests {
         receive(manager, "up", state: .idle, event: "Stop")
         #expect(manager.animationController.downAnimation?.sessionID == "down")
         #expect(manager.animationController.upAnimation?.sessionID == "up")
-        let result = try manager.execute(.order(previous))
+        let result = try executeSnapshot(.order(previous), in: manager)
 
         #expect(result.sessions.map(\.terminalSessionID) == ["up", "down"])
         #expect(manager.sessionsBySection().map { $0.sessions.map(\.id) } == [["up"], ["down"], []])
@@ -407,7 +446,10 @@ struct SessionScriptingTests {
         let previous = SessionListController.SelectionSource(sessionManager: manager)
         #expect(controller.selectedSessionID == "a")
 
-        _ = try manager.execute(.backburner(.ids(ids(["a"], in: manager))))
+        _ = try executeSnapshot(
+            .patchSessions(.ids(ids(["a"], in: manager)), ScriptSessionPatch(backburnered: true)),
+            in: manager
+        )
         let current = SessionListController.SelectionSource(sessionManager: manager)
         controller.syncMonitorSelection(sessionManager: manager)
         controller.syncCurrentSelection(from: previous, to: current, sessions: manager.listedSessions)
@@ -486,7 +528,7 @@ struct SessionScriptingTests {
         b.tmuxPane = "%2"
         manager.testSetSessions([a, b, makeSession("c")])
         manager.updateFocusedSession(terminalSessionID: explicitRowFocus ? a.id : "outer")
-        _ = try manager.execute(.backburner(.ids([a.scriptID])))
+        _ = try executeSnapshot(.patchSessions(.ids([a.scriptID]), ScriptSessionPatch(backburnered: true)), in: manager)
 
         #expect(manager.cycleForward()?.id == (explicitRowFocus ? b.id : "c"))
     }
@@ -565,7 +607,9 @@ struct SessionScriptingTests {
 
         let selected = try ids(["alias", "waiting", "hidden", "transient"], in: manager)
         let writesBeforeBackburner = defaults.dispositionWrites
-        let backburnered = try manager.execute(.backburner(.ids(selected)))
+        let backburnered = try executeSnapshot(
+            .patchSessions(.ids(selected), ScriptSessionPatch(backburnered: true)), in: manager
+        )
         #expect(Set(backburnered.sessions.filter { $0.state == "backburner" }.map(\.id)) == Set(selected))
         #expect(defaults.dispositionWrites == writesBeforeBackburner + 1)
         let reloaded = SessionDispositionStore(defaults: defaults)
@@ -579,7 +623,9 @@ struct SessionScriptingTests {
         #expect(manager.focusedSessionID == "waiting")
 
         let reactivating = try ids(["alias", "hidden", "other-transient"], in: manager)
-        let result = try manager.execute(.reactivate(.ids(reactivating)))
+        let result = try executeSnapshot(
+            .patchSessions(.ids(reactivating), ScriptSessionPatch(backburnered: false)), in: manager
+        )
         #expect(result.sessions.filter { $0.state == "idle" }.map(\.terminalSessionID).sorted() == [
             "alias", "hidden", "waiting"
         ])
@@ -609,7 +655,10 @@ struct SessionScriptingTests {
         compacting.lastBecameWorking = start.addingTimeInterval(-20)
         manager.testSetSessions([waiting, busy, compacting])
 
-        _ = try manager.execute(.backburner(.ids([compacting.scriptID, waiting.scriptID])))
+        _ = try executeSnapshot(
+            .patchSessions(.ids([compacting.scriptID, waiting.scriptID]), ScriptSessionPatch(backburnered: true)),
+            in: manager
+        )
 
         #expect(manager.sessions.map(\.id) == [waiting.id, busy.id, compacting.id])
         #expect(manager.sessions.map(\.state) == [.backburner, .backburner, .backburner])
@@ -637,7 +686,7 @@ struct SessionScriptingTests {
         manager.backburnerSession(terminalSessionID: "dormant")
         manager.removeSession(sessionID: "dormant")
         receive(manager, "live")
-        _ = try manager.execute(.backburner(.all))
+        _ = try executeSnapshot(.patchSessions(.all, ScriptSessionPatch(backburnered: true)), in: manager)
         let notifications = Mutex(0)
         let token = NotificationCenter.default.addObserver(forName: .shouldAutoRestart, object: nil, queue: nil) { _ in
             notifications.withLock { $0 += 1 }
@@ -645,11 +694,477 @@ struct SessionScriptingTests {
         defer { NotificationCenter.default.removeObserver(token) }
 
         let selection: ScriptSelection = try all ? .all : .ids(ids(["live"], in: manager))
-        #expect(try manager.execute(.reactivate(selection)).sessions.map(\.state) == ["idle"])
+        #expect(
+            try executeSnapshot(.patchSessions(selection, ScriptSessionPatch(backburnered: false)), in: manager)
+                .sessions.map(\.state) == ["idle"]
+        )
         #expect(notifications.withLock { $0 } == 0)
         receive(manager, "dormant")
-        let restored = try #require(manager.execute(.list).sessions.first { $0.terminalSessionID == "dormant" })
+        let restored = try #require(
+            executeSnapshot(.list, in: manager).sessions.first { $0.terminalSessionID == "dormant" }
+        )
         #expect(restored.state == (all ? "idle" : "backburner"))
         #expect(restored.isHidden)
+    }
+
+    @Test func patchUpdatesFlagsRenameAndNoteAtomicallyAcrossSharedConversations() throws {
+        let restore = settings(.fair)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        receive(manager, "first", conversation: "shared")
+        receive(manager, "alias", conversation: "shared")
+        receive(manager, "other", conversation: "other")
+        let firstID = try #require(manager.sessions.first { $0.id == "first" }).scriptID
+
+        let patched = try executeSnapshot(
+            .patchSessions(
+                .ids([firstID]),
+                ScriptSessionPatch(
+                    isHidden: true,
+                    isPrioritized: true,
+                    customName: .set("  Renamed\nSession  "),
+                    note: .set("  Check logs  ")
+                )
+            ),
+            in: manager
+        )
+        let firstRow = try #require(patched.sessions.first { $0.terminalSessionID == "first" })
+        let aliasRow = try #require(patched.sessions.first { $0.terminalSessionID == "alias" })
+        let otherRow = try #require(patched.sessions.first { $0.terminalSessionID == "other" })
+        #expect(firstRow.isHidden && aliasRow.isHidden && !otherRow.isHidden)
+        #expect(firstRow.isPrioritized && aliasRow.isPrioritized && !otherRow.isPrioritized)
+        #expect(firstRow.customName == "Renamed Session" && aliasRow.customName == "Renamed Session")
+        #expect(firstRow.displayName == "Renamed Session" && aliasRow.displayName == "Renamed Session")
+        #expect(firstRow.note == "Check logs" && aliasRow.note == "Check logs")
+        #expect(otherRow.customName == nil && otherRow.note == nil)
+
+        let cleared = try executeSnapshot(
+            .patchSessions(
+                .ids([firstID]),
+                ScriptSessionPatch(customName: .clear, note: .set("   "))
+            ),
+            in: manager
+        )
+        let clearedFirst = try #require(cleared.sessions.first { $0.terminalSessionID == "first" })
+        let clearedAlias = try #require(cleared.sessions.first { $0.terminalSessionID == "alias" })
+        #expect(clearedFirst.customName == nil && clearedAlias.customName == nil)
+        #expect(clearedFirst.displayName == "first" && clearedAlias.displayName == "alias")
+        #expect(clearedFirst.note == nil && clearedAlias.note == nil)
+        #expect(clearedFirst.isHidden && clearedFirst.isPrioritized)
+
+        let clearedWithWhitespaceAndNull = try executeSnapshot(
+            .patchSessions(.ids([firstID]), ScriptSessionPatch(customName: .set("Temp"), note: .set("Note"))),
+            in: manager
+        )
+        #expect(clearedWithWhitespaceAndNull.sessions.first { $0.terminalSessionID == "first" }?.note == "Note")
+        let clearedAgain = try executeSnapshot(
+            .patchSessions(.ids([firstID]), ScriptSessionPatch(customName: .set("   "), note: .clear)),
+            in: manager
+        )
+        let finalFirst = try #require(clearedAgain.sessions.first { $0.terminalSessionID == "first" })
+        #expect(finalFirst.customName == nil && finalFirst.note == nil)
+    }
+
+    @Test func patchHandlesCombinedBackburnerFlagsEmptyAllClearAndAnimationCancellation() throws {
+        let restore = settings(.fair)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        receive(manager, "dormant")
+        manager.backburnerSession(terminalSessionID: "dormant")
+        manager.removeSession(sessionID: "dormant")
+        #expect(manager.sessions.isEmpty)
+
+        _ = try executeSnapshot(.patchSessions(.all, ScriptSessionPatch(backburnered: false)), in: manager)
+        receive(manager, "dormant")
+        #expect(manager.sessions.first?.state == .idle)
+        manager.clearAllSessions()
+
+        receive(manager, "first")
+        receive(manager, "second")
+        receive(manager, "working", state: .working)
+        receive(manager, "moving")
+        receive(manager, "moving", state: .working, event: "UserPromptSubmit")
+        #expect(manager.animationController.downAnimation?.sessionID == "moving")
+
+        let movingID = try #require(manager.sessions.first { $0.id == "moving" }).scriptID
+        _ = try executeSnapshot(.patchSessions(.ids([movingID]), ScriptSessionPatch(isHidden: true)), in: manager)
+        #expect(manager.animationController.downAnimation == nil)
+
+        let workingID = try #require(manager.sessions.first { $0.id == "working" }).scriptID
+        let workingPatched = try executeSnapshot(
+            .patchSessions(.ids([workingID]), ScriptSessionPatch(backburnered: false, isPrioritized: true)),
+            in: manager
+        )
+        let workingRow = try #require(workingPatched.sessions.first { $0.id == workingID })
+        #expect(workingRow.state == "working" && workingRow.isPrioritized)
+
+        let secondID = try #require(manager.sessions.first { $0.id == "second" }).scriptID
+        _ = try executeSnapshot(
+            .patchSessions(.ids([secondID]), ScriptSessionPatch(backburnered: true, isPrioritized: true)),
+            in: manager
+        )
+        let originalTimestamp = try #require(
+            manager.sessions.first { $0.id == "second" }?.disposition.backburner?.backburneredAt
+        )
+        _ = try executeSnapshot(
+            .patchSessions(.ids([secondID]), ScriptSessionPatch(backburnered: true, isHidden: true)),
+            in: manager
+        )
+        #expect(manager.sessions.first { $0.id == "second" }?.disposition.backburner?
+            .backburneredAt == originalTimestamp)
+        #expect(manager.sessions.first { $0.id == "second" }?.isHidden == true)
+
+        let woken = try executeSnapshot(
+            .patchSessions(.ids([secondID]), ScriptSessionPatch(backburnered: false, isHidden: false)),
+            in: manager
+        )
+        #expect(woken.sessions.first?.id == secondID)
+        #expect(woken.sessions.first?.state == "idle")
+
+        let unprioritized = try executeSnapshot(
+            .patchSessions(.ids([secondID]), ScriptSessionPatch(isPrioritized: false)),
+            in: manager
+        )
+        #expect(unprioritized.sessions.first { $0.id == secondID }?.isPrioritized == false)
+    }
+
+    @Test func patchPrioritizeReordersFairQueueWithoutAnimation() throws {
+        let restore = settings(.fair)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        let first = makeSession("first")
+        let second = makeSession("second")
+        manager.testSetSessions([first, second])
+
+        let result = try executeSnapshot(
+            .patchSessions(.ids([second.scriptID]), ScriptSessionPatch(isPrioritized: true)),
+            in: manager
+        )
+        #expect(result.sessions.map(\.id) == [second.scriptID, first.scriptID])
+        #expect(manager.animationController.upAnimation == nil)
+    }
+
+    @Test func patchOnTransientConversationsStaysIsolatedAndSurvivesIdentityFill() throws {
+        let restore = settings(.static)
+        defer { restore() }
+        let suite = "JugglerTests.Scripting.TransientOverrides"
+        let defaults = try #require(SessionStoreCountingDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dispositionStore = SessionDispositionStore(defaults: defaults)
+        let nameStore = SessionNameStore(defaults: defaults)
+        let noteStore = SessionNoteStore(defaults: defaults)
+        let storedIdentity = AgentSessionIdentity(agent: "claude-code", agentSessionID: "conv1")
+        dispositionStore.setDisposition(
+            SessionDisposition(
+                isHidden: false,
+                isPrioritized: false,
+                backburner: BackburnerDisposition(wasAwaitingUser: true, backburneredAt: Date())
+            ),
+            for: storedIdentity
+        )
+        let manager = TestFixtures.isolatedSessionManager(
+            noteStore: noteStore,
+            dispositionStore: dispositionStore,
+            nameStore: nameStore
+        )
+        receive(manager, "t1", conversation: "")
+        receive(manager, "t2", conversation: "")
+        let t1ID = try #require(manager.sessions.first { $0.id == "t1" }).scriptID
+
+        let nameWritesBefore = defaults.customNameWrites
+        let noteWritesBefore = defaults.noteWrites
+        _ = try executeSnapshot(
+            .patchSessions(
+                .ids([t1ID]),
+                ScriptSessionPatch(
+                    backburnered: false,
+                    isHidden: true,
+                    isPrioritized: true,
+                    customName: .set("Temp Name"),
+                    note: .set("Temp Note")
+                )
+            ),
+            in: manager
+        )
+        let t2 = try #require(manager.sessions.first { $0.id == "t2" })
+        #expect(!t2.isHidden && !t2.isPrioritized && t2.customName == nil && t2.note == nil)
+        #expect(defaults.customNameWrites == nameWritesBefore)
+        #expect(defaults.noteWrites == noteWritesBefore)
+
+        receive(manager, "t1", conversation: "conv1", event: "Stop")
+        let filled = try #require(manager.sessions.first { $0.id == "t1" })
+        #expect(filled.state == .idle)
+        #expect(filled.isHidden && filled.isPrioritized)
+        #expect(SessionDispositionStore(defaults: defaults).disposition(for: storedIdentity) == SessionDisposition(
+            isHidden: true,
+            isPrioritized: true,
+            backburner: nil
+        ))
+
+        _ = try executeSnapshot(.patchSessions(.all, ScriptSessionPatch(note: .set("Batch Note"))), in: manager)
+        #expect(manager.sessions.allSatisfy { $0.note == "Batch Note" })
+    }
+
+    @Test func bulkMetadataPatchAndDismissBatchStoreWritesOnce() throws {
+        let restore = settings(.static)
+        defer { restore() }
+        let suite = "JugglerTests.Scripting.BulkStoreWrites"
+        let defaults = try #require(SessionStoreCountingDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let nameStore = SessionNameStore(defaults: defaults)
+        let noteStore = SessionNoteStore(defaults: defaults)
+        let hiddenBindings = HiddenBindingStore(defaults: defaults)
+        let dailyStats = DailyStatsStore(defaults: defaults)
+        let manager = TestFixtures.isolatedSessionManager(
+            hiddenBindings: hiddenBindings,
+            dailyStats: dailyStats,
+            noteStore: noteStore,
+            nameStore: nameStore
+        )
+        let start = Date().addingTimeInterval(-30)
+        var first = makeSession("first", state: .working, agentSessionID: "c1")
+        first.lastBecameWorking = start
+        first.hooklinesinkerBindingIDs = ["b1"]
+        var second = makeSession("second", state: .working, agentSessionID: "c2")
+        second.lastBecameWorking = start.addingTimeInterval(-20)
+        second.hooklinesinkerBindingIDs = ["b2"]
+        manager.testSetSessions([first, second])
+
+        _ = try executeSnapshot(
+            .patchSessions(.all, ScriptSessionPatch(customName: .set("Shared"), note: .set("Batch"))),
+            in: manager
+        )
+        #expect(defaults.customNameWrites == 1)
+        #expect(defaults.noteWrites == 1)
+        let reloadedNames = SessionNameStore(defaults: defaults)
+        let reloadedNotes = SessionNoteStore(defaults: defaults)
+        #expect(reloadedNames.name(for: .init(agent: "claude-code", agentSessionID: "c1")) == "Shared")
+        #expect(reloadedNames.name(for: .init(agent: "claude-code", agentSessionID: "c2")) == "Shared")
+        #expect(reloadedNotes.note(for: .init(agent: "claude-code", agentSessionID: "c1")) == "Batch")
+        #expect(reloadedNotes.note(for: .init(agent: "claude-code", agentSessionID: "c2")) == "Batch")
+
+        _ = try executeSnapshot(.dismissSessions(.all), in: manager)
+        #expect(defaults.hiddenBindingWrites == 1)
+        #expect(defaults.busyStatsWrites == 1)
+        let reloadedHidden = HiddenBindingStore(defaults: defaults)
+        #expect(reloadedHidden.hides("b1", observedAt: start))
+        #expect(reloadedHidden.hides("b2", observedAt: start))
+        #expect(DailyStatsStore(defaults: defaults).dailyBusySeconds.values.reduce(0, +) >= 80)
+    }
+
+    @Test func dismissRemovesRowsHidesBindingsAndRefreshesGroupedOrder() throws {
+        let restore = settings(.grouped)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        receive(manager, "a")
+        receive(manager, "b")
+        receive(manager, "z")
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "a", tabName: nil, windowName: "Alpha", paneIndex: 0, paneCount: 1
+        )
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "b", tabName: nil, windowName: "Beta", paneIndex: 0, paneCount: 1
+        )
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "z", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+        )
+        try order(["z", "a", "b"], in: manager)
+        #expect(manager.sessionsByWindowGroup().map(\.key) == ["Zulu", "Alpha", "Beta"])
+
+        let zID = try #require(manager.sessions.first { $0.id == "z" }).scriptID
+        let aID = try #require(manager.sessions.first { $0.id == "a" }).scriptID
+        let bID = try #require(manager.sessions.first { $0.id == "b" }).scriptID
+
+        let afterSingle = try executeSnapshot(.dismissSessions(.ids([zID])), in: manager)
+        #expect(afterSingle.sessions.map(\.id) == [aID, bID])
+        #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Beta"])
+        let statusJSON = TestFixtures.statusJSON(
+            bindingId: "z",
+            agent: "claude-code",
+            event: "Stop",
+            phase: "idle",
+            observedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-10)),
+            sessionID: "z",
+            cwd: "/test/z"
+        )
+        let hydratedStatus = try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(statusJSON.utf8))
+        #expect(manager.isHiddenFromHydration(hydratedStatus))
+
+        receive(manager, "z2")
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "z2", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+        )
+        #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Beta", "Zulu"])
+
+        let afterAll = try executeSnapshot(.dismissSessions(.all), in: manager)
+        #expect(afterAll.sessions.isEmpty)
+        receive(manager, "z3")
+        receive(manager, "a2")
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "z3", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+        )
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "a2", tabName: nil, windowName: "Alpha", paneIndex: 0, paneCount: 1
+        )
+        #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Zulu"])
+    }
+
+    @Test func sendToBackMovesEligibleSessionAcrossModesBandsAndNoOps() throws {
+        let restore = settings(.fair, permissionFirst: true)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        let perm1 = makeSession("perm1", state: .permission)
+        let perm2 = makeSession("perm2", state: .permission)
+        let idle1 = makeSession("idle1")
+        let idle2 = makeSession("idle2")
+        var hidden = makeSession("hidden")
+        hidden.disposition.isHidden = true
+        let working = makeSession("working", state: .working)
+        let shelved = makeSession("shelved", state: .backburner)
+        manager.testSetSessions([perm1, perm2, idle1, idle2, hidden, working, shelved])
+        manager.updateFocusedSession(terminalSessionID: perm1.id)
+
+        let movedPerm = try executeSnapshot(.sendToBack(perm1.scriptID), in: manager)
+        #expect(movedPerm.sessions.map(\.id) == [
+            perm2.scriptID, perm1.scriptID, idle1.scriptID, idle2.scriptID,
+            hidden.scriptID, working.scriptID, shelved.scriptID
+        ])
+        #expect(manager.focusedSessionID == perm1.id)
+
+        for nonEligible in [hidden.scriptID, working.scriptID, shelved.scriptID] {
+            let noOp = try executeSnapshot(.sendToBack(nonEligible), in: manager)
+            #expect(noOp.sessions.map(\.id) == movedPerm.sessions.map(\.id))
+        }
+
+        receive(manager, "animated", state: .working)
+        receive(manager, "animated", state: .idle, event: "Stop")
+        #expect(manager.animationController.upAnimation?.sessionID == "animated")
+        let animatedID = try #require(manager.sessions.first { $0.id == "animated" }).scriptID
+        _ = try executeSnapshot(.sendToBack(animatedID), in: manager)
+        #expect(manager.animationController.upAnimation == nil)
+
+        UserDefaults.standard.set(QueueOrderMode.prio.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.prioritizePermissionSessions)
+        manager.applyQueueOrderSettings()
+        let prioFirst = try #require(manager.sessions.first { $0.isCycleEligible }).scriptID
+        let prioMoved = try executeSnapshot(.sendToBack(prioFirst), in: manager)
+        #expect(prioMoved.sessions.first?.id != prioFirst)
+
+        for mode in [QueueOrderMode.static, .grouped] {
+            UserDefaults.standard.set(mode.rawValue, forKey: AppStorageKeys.queueOrderMode)
+            manager.applyQueueOrderSettings()
+            let before = manager.sessions.map(\.scriptID)
+            let noOp = try executeSnapshot(.sendToBack(before[0]), in: manager)
+            #expect(noOp.sessions.map(\.id) == before)
+        }
+    }
+
+    @Test func controlsReadAndPatchSyncDefaultsQueueOrderAndPartialPreservation() throws {
+        let restore = preserveDefaults(
+            AppStorageKeys.queueOrderMode,
+            AppStorageKeys.prioritizePermissionSessions,
+            AppStorageKeys.autoAdvanceOnBusy,
+            AppStorageKeys.autoRestartOnIdle,
+            AppStorageKeys.beaconEnabled
+        )
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.static.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.prioritizePermissionSessions)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoRestartOnIdle)
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.beaconEnabled)
+
+        let manager = TestFixtures.isolatedSessionManager()
+        let idle = makeSession("idle")
+        let permission = makeSession("permission", state: .permission)
+        manager.testSetSessions([idle, permission])
+
+        let initial = try executeControls(.getControls, in: manager)
+        #expect(initial == ScriptControls(
+            mode: .static,
+            permissionFirst: false,
+            autoNext: false,
+            autoRestart: false,
+            beacon: true,
+            showsHidden: false
+        ))
+
+        try order([permission.id, idle.id], in: manager)
+        let partialNonOrdering = try executeControls(
+            .patchControls(ScriptControlsPatch(autoNext: true, showsHidden: true)),
+            in: manager
+        )
+        #expect(partialNonOrdering == ScriptControls(
+            mode: .static,
+            permissionFirst: false,
+            autoNext: true,
+            autoRestart: false,
+            beacon: true,
+            showsHidden: true
+        ))
+        #expect(manager.sessions.map(\.id) == [permission.id, idle.id])
+
+        try order([idle.id, permission.id], in: manager)
+        let updated = try executeControls(
+            .patchControls(ScriptControlsPatch(
+                mode: .fair,
+                permissionFirst: true,
+                autoRestart: true,
+                beacon: false
+            )),
+            in: manager
+        )
+        #expect(updated == ScriptControls(
+            mode: .fair,
+            permissionFirst: true,
+            autoNext: true,
+            autoRestart: true,
+            beacon: false,
+            showsHidden: true
+        ))
+        #expect(manager.sessions.map(\.id) == [permission.id, idle.id])
+
+        receive(manager, "moving")
+        receive(manager, "moving", state: .working, event: "UserPromptSubmit")
+        let pendingAnimation = try #require(manager.animationController.downAnimation)
+        _ = try executeControls(.patchControls(ScriptControlsPatch(beacon: true)), in: manager)
+        #expect(manager.animationController.downAnimation == pendingAnimation)
+        _ = try executeControls(.patchControls(ScriptControlsPatch(mode: .fair)), in: manager)
+        #expect(manager.animationController.downAnimation == pendingAnimation)
+        _ = try executeControls(.patchControls(ScriptControlsPatch(mode: .static)), in: manager)
+        #expect(manager.animationController.downAnimation == nil)
+        _ = try executeControls(.patchControls(ScriptControlsPatch(mode: .fair, beacon: false)), in: manager)
+        #expect(manager.showsHiddenSessions)
+        #expect(UserDefaults.standard.string(forKey: AppStorageKeys.queueOrderMode) == "fair")
+        #expect(UserDefaults.standard.bool(forKey: AppStorageKeys.prioritizePermissionSessions))
+        #expect(UserDefaults.standard.bool(forKey: AppStorageKeys.autoAdvanceOnBusy))
+        #expect(UserDefaults.standard.bool(forKey: AppStorageKeys.autoRestartOnIdle))
+        #expect(!UserDefaults.standard.bool(forKey: AppStorageKeys.beaconEnabled))
+
+        let encoded = try JSONEncoder().encode(updated)
+        let payload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(Set(payload.keys) == [
+            "mode", "permissionFirst", "autoNext", "autoRestart", "beacon", "showsHidden"
+        ])
+    }
+
+    @Test func snapshotMarksOnlyResolvedFocusedRowOnSharedOuterPane() throws {
+        let restore = settings(.static)
+        defer { restore() }
+        let manager = TestFixtures.isolatedSessionManager()
+        var a = makeSession("outer")
+        a.tmuxPane = "%1"
+        var b = makeSession("outer")
+        b.tmuxPane = "%2"
+        manager.testSetSessions([a, b])
+
+        let unfocused = try executeSnapshot(.list, in: manager)
+        #expect(unfocused.sessions.allSatisfy { !$0.isFocused })
+
+        manager.updateFocusedSession(terminalSessionID: "outer")
+        let focused = try executeSnapshot(.list, in: manager)
+        #expect(focused.sessions.map(\.isFocused) == [true, false])
     }
 }

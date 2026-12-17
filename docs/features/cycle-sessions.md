@@ -116,7 +116,9 @@ for that reorder. Static uses the requested order directly. Grouped keeps sessio
 together and orders windows by their first appearance in the request. Later arrivals and state changes
 follow the current mode's placement rules.
 
-Scripts can also backburner or reactivate batches without triggering automatic terminal activation.
+Scripts can also patch session flags and metadata (backburner, hide, prioritize, rename, note),
+dismiss rows, send a row to the back of the queue, or switch queue mode and monitor controls without
+triggering automatic terminal activation.
 See the [local scripting guide](../tech/scripting.md) for commands and selection rules.
 
 ## Sectioned Display

@@ -162,16 +162,17 @@ and installs hooks for whichever agents live there.
 
 ## Scripting
 
-Local scripts can list all tracked sessions, backburner or reactivate a batch, and set the order
-once within each section. Later session activity follows the usual queue rules.
+Local scripts can list all tracked sessions, update session state and metadata (backburner, hide,
+prioritize, rename, note), dismiss rows, send a session to the back of the queue, reorder the queue,
+and read or toggle queue and monitor controls. Later session activity follows the usual queue rules.
 
 ```bash
 curl -q --unix-socket "$HOME/Library/Application Support/Juggler/Scripting/api.sock" \
   --noproxy '*' --fail-with-body --silent --show-error http://localhost/v1/sessions
 ```
 
-The [scripting API guide](docs/tech/scripting.md) shows how to backburner all Claude Code
-sessions or reactivate everything and submit a new order.
+The [scripting API guide](docs/tech/scripting.md) documents every route, payload field, and `curl`
+example.
 
 ## Future
 

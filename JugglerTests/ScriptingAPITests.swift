@@ -24,18 +24,104 @@ struct ScriptingAPITests {
 
     @Test func parsesAnEmptyPermutationAndExplicitAll() throws {
         var order = ScriptingAPI.Parser()
-        var reactivate = ScriptingAPI.Parser()
+        var patch = ScriptingAPI.Parser()
 
-        let orderCommand = try order.receive(Self.jsonRequest(#"{"ids":[]}"#, route: "order", method: "PUT"),
-                                             isComplete: false)
-        let reactivateCommand = try reactivate.receive(Self.jsonRequest(#"{"all":true}"#, route: "reactivate"),
-                                                       isComplete: false)
+        let orderCommand = try order.receive(
+            Self.jsonRequest(#"{"ids":[]}"#, path: "/v1/sessions/order", method: "PUT"),
+            isComplete: false
+        )
+        let patchCommand = try patch.receive(
+            Self.jsonRequest(#"{"all":true,"backburnered":false}"#),
+            isComplete: false
+        )
 
-        guard case let .order(ids) = orderCommand, case .reactivate(.all) = reactivateCommand else {
-            Issue.record("Expected an empty permutation and an all selection")
-            return
-        }
-        #expect(ids.isEmpty)
+        #expect(orderCommand == .order([]))
+        #expect(patchCommand == .patchSessions(.all, ScriptSessionPatch(backburnered: false)))
+    }
+
+    @Test func parsesSingleSessionPatchDismissSendToBackAndControls() throws {
+        let id = UUID()
+        var singlePatch = ScriptingAPI.Parser()
+        var deleteSession = ScriptingAPI.Parser()
+        var batchDismiss = ScriptingAPI.Parser()
+        var sendToBack = ScriptingAPI.Parser()
+        var getControls = ScriptingAPI.Parser()
+        var patchControls = ScriptingAPI.Parser()
+
+        let patchBody = #"{"backburnered":true,"isHidden":false,"isPrioritized":true,"customName":null,"note":"focus"}"#
+        let patched = try singlePatch.receive(
+            Self.jsonRequest(patchBody, path: "/v1/sessions/\(id.uuidString)", method: "PATCH"),
+            isComplete: false
+        )
+        #expect(patched == .patchSessions(
+            .ids([id]),
+            ScriptSessionPatch(
+                backburnered: true,
+                isHidden: false,
+                isPrioritized: true,
+                customName: .clear,
+                note: .set("focus")
+            )
+        ))
+
+        let deleted = try deleteSession.receive(
+            Data("DELETE /v1/sessions/\(id.uuidString) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+            isComplete: false
+        )
+        #expect(deleted == .dismissSessions(.ids([id])))
+
+        var batchPatchParser = ScriptingAPI.Parser()
+        let batchPatch = try batchPatchParser.receive(
+            Self.jsonRequest(
+                #"{"ids":["\#(id.uuidString)"],"customName":"tail\\","note":"a:b,c{d}"}"#,
+                path: "/v1/sessions",
+                method: "PATCH"
+            ),
+            isComplete: false
+        )
+        #expect(batchPatch == .patchSessions(
+            .ids([id]),
+            ScriptSessionPatch(customName: .set(#"tail\"#), note: .set("a:b,c{d}"))
+        ))
+
+        var dismissIDsParser = ScriptingAPI.Parser()
+        let dismissIDs = try dismissIDsParser.receive(
+            Self.jsonRequest(#"{"ids":["\#(id.uuidString)"]}"#, path: "/v1/sessions/dismiss", method: "POST"),
+            isComplete: false
+        )
+        #expect(dismissIDs == .dismissSessions(.ids([id])))
+
+        let dismissed = try batchDismiss.receive(
+            Self.jsonRequest(#"{"all":true}"#, path: "/v1/sessions/dismiss", method: "POST"),
+            isComplete: false
+        )
+        #expect(dismissed == .dismissSessions(.all))
+
+        let sentBack = try sendToBack.receive(
+            Data("POST /v1/sessions/\(id.uuidString)/send-to-back HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+            isComplete: false
+        )
+        #expect(sentBack == .sendToBack(id))
+
+        let controlsRead = try getControls.receive(
+            Data("GET /v1/controls HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+            isComplete: false
+        )
+        #expect(controlsRead == .getControls)
+
+        let controlsBody = #"{"mode":"grouped","permissionFirst":true,"autoNext":true,"autoRestart":false,"beacon":false,"showsHidden":true}"#
+        let controlsWrite = try patchControls.receive(
+            Self.jsonRequest(controlsBody, path: "/v1/controls", method: "PATCH"),
+            isComplete: false
+        )
+        #expect(controlsWrite == .patchControls(ScriptControlsPatch(
+            mode: .grouped,
+            permissionFirst: true,
+            autoNext: true,
+            autoRestart: false,
+            beacon: false,
+            showsHidden: true
+        )))
     }
 
     @Test(arguments: [
@@ -53,12 +139,17 @@ struct ScriptingAPITests {
         "GET /v1/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Length: +0\r\n\r\n",
         "GET /v1/sessions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
         "GET /v1/sessions HTTP/1.1\r\nHost: localhost\r\n\r\nextra",
-        "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n",
-        "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"all\":true}",
-        "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n"
-            + "Content-Type: text/plain\r\n\r\n{\"all\":true}",
-        "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n"
-            + "Content-Type: application/json\r\n\r\n{\"all\":"
+        "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n",
+        "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n\r\n{\"all\":true,\"backburnered\":true}",
+        "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n"
+            + "Content-Type: text/plain\r\n\r\n{\"all\":true,\"backburnered\":true}",
+        "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n"
+            + "Content-Type: application/json\r\n\r\n{\"all\":",
+        "DELETE /v1/sessions/00000000-0000-0000-0000-000000000001 HTTP/1.1\r\nHost: localhost\r\n"
+            + "Content-Length: 2\r\nContent-Type: application/json\r\n\r\n{}",
+        "POST /v1/sessions/00000000-0000-0000-0000-000000000001/send-to-back HTTP/1.1\r\nHost: localhost\r\n"
+            + "Content-Length: 2\r\nContent-Type: application/json\r\n\r\n{}",
+        "GET /v1/controls HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}"
     ])
     func rejectsMalformedAndTruncatedHTTP(_ message: String) throws {
         var parser = ScriptingAPI.Parser()
@@ -71,12 +162,85 @@ struct ScriptingAPITests {
         "{}", "[]", #"{"ids":null}"#, #"{"ids":true}"#, #"{"ids":["bad-uuid"]}"#, #"{"ids":[3]}"#,
         #"{"all":false}"#, #"{"all":1}"#, #"{"all":"true"}"#, #"{"all":true,"ids":[]}"#,
         #"{"all":true,"all":false}"#, #"{"ids":[],"ids":[]}"#, #"{"ids":[],"extra":0}"#,
-        #"{"all":true,}"#, #"{"ids":["00000000-0000-0000-0000-000000000001",]}"#
+        #"{"all":true,"isHidden":true}"#, #"{"all":true,}"#,
+        #"{"ids":["00000000-0000-0000-0000-000000000001",]}"#
     ])
-    func rejectsAnythingOutsideTheSelectionShape(_ body: String) throws {
+    func rejectsInvalidSelectionShapes(_ body: String) throws {
+        var parser = ScriptingAPI.Parser()
+        #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+            try parser.receive(Self.jsonRequest(body, path: "/v1/sessions/dismiss", method: "POST"), isComplete: false)
+        }
+    }
+
+    @Test(arguments: [
+        "{}", "[]", #"{"all":true}"#, #"{"ids":[]}"#, #"{"ids":null,"isHidden":true}"#,
+        #"{"ids":true,"isHidden":true}"#, #"{"ids":["bad-uuid"],"isHidden":true}"#,
+        #"{"ids":[3],"isHidden":true}"#, #"{"all":false,"isHidden":true}"#, #"{"all":1,"isHidden":true}"#,
+        #"{"all":"true","isHidden":true}"#, #"{"all":true,"ids":[],"isHidden":true}"#,
+        #"{"all":true,"all":false,"isHidden":true}"#, #"{"ids":[],"ids":[],"isHidden":true}"#,
+        #"{"all":true,"isHidden":true,"isHidden":false}"#, #"{"all":true,"isHidden":true,"\u0069sHidden":false}"#,
+        #"{"ids":[],"isHidden":true,"extra":0}"#, #"{"all":true,"isHidden":null}"#,
+        #"{"all":true,"isPrioritized":null}"#, #"{"all":true,"backburnered":null}"#,
+        #"{"all":true,"customName":123}"#, #"{"all":true,"note":123}"#,
+        #"{"all":true,"isHidden":true,}"#, #"{"all":true,"isHidden":true}{}"#,
+        #"{"all":true,"isHidden":true} x"#, #"{"all":true,"customName":{}}"#,
+        #"{"ids":["00000000-0000-0000-0000-000000000001",],"isHidden":true}"#
+    ])
+    func rejectsInvalidBatchPatchShapes(_ body: String) throws {
         var parser = ScriptingAPI.Parser()
         #expect(throws: ScriptingAPI.Failure.invalidRequest) {
             try parser.receive(Self.jsonRequest(body), isComplete: false)
+        }
+    }
+
+    @Test(arguments: [
+        "{}", #"{"ids":[]}"#, #"{"all":true,"isHidden":true}"#, #"{"isHidden":null}"#,
+        #"{"backburnered":null}"#, #"{"isPrioritized":null}"#, #"{"note":true}"#,
+        #"{"customName":42}"#, #"{"extra":true}"#, #"{"isHidden":true,"isHidden":false}"#,
+        #"{"isHidden":true,"\u0069sHidden":false}"#, #"{"isHidden":true,}"#
+    ])
+    func rejectsInvalidSingleSessionPatchShapes(_ body: String) throws {
+        let id = UUID()
+        var parser = ScriptingAPI.Parser()
+        #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+            try parser.receive(
+                Self.jsonRequest(body, path: "/v1/sessions/\(id.uuidString)", method: "PATCH"),
+                isComplete: false
+            )
+        }
+    }
+
+    @Test(arguments: [
+        "{}", #"{"mode":"invalid"}"#, #"{"mode":"filo"}"#, #"{"mode":"fifo"}"#, #"{"mode":null}"#,
+        #"{"permissionFirst":null}"#, #"{"autoNext":null}"#, #"{"autoRestart":null}"#,
+        #"{"beacon":null}"#, #"{"showsHidden":null}"#, #"{"showsHidden":"true"}"#,
+        #"{"extra":true}"#, #"{"beacon":true,"beacon":false}"#, #"{"beacon":true,}"#
+    ])
+    func rejectsInvalidControlsPatchShapes(_ body: String) throws {
+        var parser = ScriptingAPI.Parser()
+        #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+            try parser.receive(Self.jsonRequest(body, path: "/v1/controls", method: "PATCH"), isComplete: false)
+        }
+    }
+
+    @Test(arguments: [("fair", ScriptQueueMode.fair), ("prio", .prio), ("static", .static), ("grouped", .grouped)])
+    func parsesAllValidControlModes(wire: String, expected: ScriptQueueMode) throws {
+        var parser = ScriptingAPI.Parser()
+        let command = try parser.receive(
+            Self.jsonRequest(#"{"mode":"\#(wire)"}"#, path: "/v1/controls", method: "PATCH"),
+            isComplete: false
+        )
+        #expect(command == .patchControls(ScriptControlsPatch(mode: expected)))
+    }
+
+    @Test func rejectsEmbeddedNULBytesInJSONBodies() throws {
+        let withNulInString = Data(#"{"all":true,"note":"a"#.utf8) + Data([0]) + Data(#"b"}"#.utf8)
+        let withTrailingNul = Data(#"{"all":true,"isHidden":true}"#.utf8) + Data([0])
+        for payload in [withNulInString, withTrailingNul] {
+            var parser = ScriptingAPI.Parser()
+            #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+                try parser.receive(Self.jsonRequest(payload), isComplete: false)
+            }
         }
     }
 
@@ -85,10 +249,13 @@ struct ScriptingAPITests {
         var nonUTF8 = ScriptingAPI.Parser()
         var utf16 = ScriptingAPI.Parser()
         let invalid = Data([123, 34, 255, 34, 125])
-        let encoded = try #require(#"{"all":true}"#.data(using: .utf16LittleEndian))
+        let encoded = try #require(#"{"all":true,"isHidden":true}"#.data(using: .utf16LittleEndian))
 
         #expect(throws: ScriptingAPI.Failure.invalidRequest) {
-            try order.receive(Self.jsonRequest(#"{"all":true}"#, route: "order", method: "PUT"), isComplete: false)
+            try order.receive(
+                Self.jsonRequest(#"{"all":true}"#, path: "/v1/sessions/order", method: "PUT"),
+                isComplete: false
+            )
         }
         #expect(throws: ScriptingAPI.Failure.invalidRequest) {
             try nonUTF8.receive(Self.jsonRequest(invalid), isComplete: false)
@@ -99,22 +266,67 @@ struct ScriptingAPITests {
     }
 
     @Test func distinguishesUnknownRoutesWrongMethodsAndOversizeRequests() throws {
+        let id = UUID()
         var unknown = ScriptingAPI.Parser()
-        var wrongMethod = ScriptingAPI.Parser()
+        var badUUID = ScriptingAPI.Parser()
+        var legacyRoute = ScriptingAPI.Parser()
+        var wrongSessionsMethod = ScriptingAPI.Parser()
+        var wrongItemMethod = ScriptingAPI.Parser()
+        var wrongControlsMethod = ScriptingAPI.Parser()
         var largeBody = ScriptingAPI.Parser()
         var largeHeader = ScriptingAPI.Parser()
 
         #expect(throws: ScriptingAPI.Failure.notFound) {
             try unknown.receive(Data("POST /hook HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8), isComplete: false)
         }
-        #expect(throws: ScriptingAPI.Failure.methodNotAllowed(allow: "GET")) {
-            try wrongMethod.receive(
+        #expect(throws: ScriptingAPI.Failure.notFound) {
+            try badUUID.receive(
+                Data("DELETE /v1/sessions/not-a-uuid HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+                isComplete: false
+            )
+        }
+        #expect(throws: ScriptingAPI.Failure.notFound) {
+            try legacyRoute.receive(
+                Data("POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+                isComplete: false
+            )
+        }
+        for path in [
+            "/v1/sessions/reactivate",
+            "/v1/sessions/not-a-uuid/send-to-back",
+            "/v1/sessions/\(id.uuidString)/unknown"
+        ] {
+            var parser = ScriptingAPI.Parser()
+            #expect(throws: ScriptingAPI.Failure.notFound) {
+                try parser.receive(Data("POST \(path) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8), isComplete: false)
+            }
+        }
+        #expect(throws: ScriptingAPI.Failure.methodNotAllowed(allow: "GET, PATCH")) {
+            try wrongSessionsMethod.receive(
                 Data("PUT /v1/sessions HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
                 isComplete: false
             )
         }
+        #expect(throws: ScriptingAPI.Failure.methodNotAllowed(allow: "PATCH, DELETE")) {
+            try wrongItemMethod.receive(
+                Data("GET /v1/sessions/\(id.uuidString) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+                isComplete: false
+            )
+        }
+        #expect(throws: ScriptingAPI.Failure.methodNotAllowed(allow: "GET, PATCH")) {
+            try wrongControlsMethod.receive(
+                Data("POST /v1/controls HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8),
+                isComplete: false
+            )
+        }
+        for path in ["/v1/sessions/dismiss", "/v1/sessions/\(id.uuidString)/send-to-back"] {
+            var parser = ScriptingAPI.Parser()
+            #expect(throws: ScriptingAPI.Failure.methodNotAllowed(allow: "POST")) {
+                try parser.receive(Data("GET \(path) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8), isComplete: false)
+            }
+        }
         #expect(throws: ScriptingAPI.Failure.requestTooLarge) {
-            let header = "POST /v1/sessions/backburner HTTP/1.1\r\nHost: localhost\r\n"
+            let header = "PATCH /v1/sessions HTTP/1.1\r\nHost: localhost\r\n"
                 + "Content-Length: 1048577\r\nContent-Type: application/json\r\n\r\n"
             _ = try largeBody.receive(Data(header.utf8), isComplete: false)
         }
@@ -130,10 +342,7 @@ struct ScriptingAPITests {
             Data("GET /v1/sessions HTTP/1.1\r\nHost: \(host)\r\n\r\n".utf8),
             isComplete: false
         )
-        guard case .list = command else {
-            Issue.record("Expected a list command")
-            return
-        }
+        #expect(command == .list)
     }
 
     @Test func acceptsRequestsAtTheHeaderAndBodyLimits() throws {
@@ -143,26 +352,28 @@ struct ScriptingAPITests {
         var headerParser = ScriptingAPI.Parser()
         var oversizedHeaderParser = ScriptingAPI.Parser()
         var bodyParser = ScriptingAPI.Parser()
-        let json = #"{"all":true}"#
+        let json = #"{"all":true,"backburnered":true}"#
         let exactBody = json + String(repeating: " ", count: 1_048_576 - json.utf8.count)
 
         let list = try headerParser.receive(Data((exactHeader + suffix).utf8), isComplete: true)
-        let backburner = try bodyParser.receive(Self.jsonRequest(exactBody), isComplete: true)
-        guard case .list = list, case .backburner(.all) = backburner else {
-            Issue.record("Expected complete commands at both size limits")
-            return
-        }
+        let patched = try bodyParser.receive(Self.jsonRequest(exactBody), isComplete: true)
+        #expect(list == .list)
+        #expect(patched == .patchSessions(.all, ScriptSessionPatch(backburnered: true)))
         #expect(throws: ScriptingAPI.Failure.requestTooLarge) {
             try oversizedHeaderParser.receive(Data((exactHeader + "a" + suffix).utf8), isComplete: true)
         }
     }
 
-    private static func jsonRequest(_ body: String, route: String = "backburner", method: String = "POST") -> Data {
-        jsonRequest(Data(body.utf8), route: route, method: method)
+    private static func jsonRequest(
+        _ body: String, path: String = "/v1/sessions", method: String = "PATCH"
+    ) -> Data {
+        jsonRequest(Data(body.utf8), path: path, method: method)
     }
 
-    private static func jsonRequest(_ body: Data, route: String = "backburner", method: String = "POST") -> Data {
-        let header = "\(method) /v1/sessions/\(route) HTTP/1.1\r\nHost: localhost\r\n"
+    private static func jsonRequest(
+        _ body: Data, path: String = "/v1/sessions", method: String = "PATCH"
+    ) -> Data {
+        let header = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\n"
             + "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
         return Data(header.utf8) + body
     }

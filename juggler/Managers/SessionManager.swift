@@ -1362,8 +1362,6 @@ final class SessionManager {
     private struct TransitionEffects {
         let allowsAutomation: Bool
         let allowsAnimation: Bool
-
-        static let scripted = Self(allowsAutomation: false, allowsAnimation: false)
     }
 
     private struct DispositionBatch {
@@ -1821,6 +1819,10 @@ final class SessionManager {
 
     /// Removes the row and hides its bindings from hydration until they report new activity.
     func dismissSession(sessionID: String, now: Date = Date()) {
+        dismissSession(sessionID: sessionID, now: now, refreshWindowGroups: true)
+    }
+
+    private func dismissSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
         if let session = sessions.first(where: { $0.id == sessionID }) {
             hiddenBindings.hide(session.hooklinesinkerBindingIDs, at: now)
             logInfo(
@@ -1828,7 +1830,7 @@ final class SessionManager {
                 "Session dismissed: \(session.displayName); hiding \(session.hooklinesinkerBindingIDs.count) binding(s) until they report activity"
             )
         }
-        removeSession(sessionID: sessionID)
+        removeSession(sessionID: sessionID, now: now, refreshWindowGroups: refreshWindowGroups)
     }
 
     func isHiddenFromHydration(_ status: HooklinesinkerStatus) -> Bool {
@@ -2051,12 +2053,22 @@ final class SessionManager {
     @discardableResult
     @MainActor
     func moveSessionToBackOfQueue(sessionID: String) -> Bool {
+        moveSessionToBackOfQueue(sessionID: sessionID, allowsAnimation: true)
+    }
+
+    @discardableResult
+    @MainActor
+    private func moveSessionToBackOfQueue(sessionID: String, allowsAnimation: Bool) -> Bool {
         guard queueOrderMode.reordersQueue else { return false }
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return false }
         guard sessions[index].isCycleEligible else { return false }
 
         let position = QueuePosition.bottomOfEligibleWaiting(waitingBand(for: sessions[index].state))
-        withAnimation(.easeInOut(duration: SectionAnimationTiming.upMoveDuration)) {
+        if allowsAnimation {
+            withAnimation(.easeInOut(duration: SectionAnimationTiming.upMoveDuration)) {
+                moveSession(at: index, to: position)
+            }
+        } else {
             moveSession(at: index, to: position)
         }
         return true
@@ -2131,18 +2143,22 @@ final class SessionManager {
         }
     }
 
-    @MainActor
-    private func applyBatchState(_ state: SessionState, to selected: [Session], effects: TransitionEffects) {
-        let ids = Self.batchInitiatorIDs(in: selected)
-        guard !ids.isEmpty else { return }
-        let now = Date()
+    private func makeDispositionBatch(for selected: [Session]) -> DispositionBatch {
         let selectedIdentities = Set(selected.map(\.agentSessionIdentity).filter(\.isPersistent))
         let selectedConversationRows = sessions.filter { selectedIdentities.contains($0.agentSessionIdentity) }
         let rowsByIdentity = Dictionary(grouping: selectedConversationRows, by: \.agentSessionIdentity)
         let stationaryIndices = queueOrderMode.reordersQueue ? [:] : Dictionary(
             sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }
         )
-        let batch = DispositionBatch(rowsByIdentity: rowsByIdentity, stationaryIndices: stationaryIndices)
+        return DispositionBatch(rowsByIdentity: rowsByIdentity, stationaryIndices: stationaryIndices)
+    }
+
+    @MainActor
+    private func applyBatchState(_ state: SessionState, to selected: [Session], effects: TransitionEffects) {
+        let ids = Self.batchInitiatorIDs(in: selected)
+        guard !ids.isEmpty else { return }
+        let now = Date()
+        let batch = makeDispositionBatch(for: selected)
         dispositionStore.withBatch {
             dailyStats.withBatch {
                 for id in ids {
@@ -2155,24 +2171,44 @@ final class SessionManager {
 
 @MainActor
 extension SessionManager {
-    func execute(_ command: ScriptCommand) throws -> ScriptSnapshot {
+    func execute(_ command: ScriptCommand) throws -> ScriptResponse {
         switch command {
         case .list:
-            break
+            return .snapshot(scriptSnapshot())
         case let .order(ids):
             try orderFromScript(ids)
-        case let .backburner(selection):
-            let selected = try selectForScript(selection)
-            applyScriptedState(.backburner, to: selected.filter { $0.state != .backburner })
-        case .reactivate(.all):
-            preserveScriptNavigation {
-                reactivateAllBackburnered(effects: .scripted)
-            }
-        case let .reactivate(selection):
-            let selected = try selectForScript(selection)
-            applyScriptedState(.idle, to: selected.filter { $0.state == .backburner })
+            return .snapshot(scriptSnapshot())
+        case let .patchSessions(selection, patch):
+            try patchSessionsFromScript(selection, patch: patch)
+            return .snapshot(scriptSnapshot())
+        case let .dismissSessions(selection):
+            try dismissSessionsFromScript(selection)
+            return .snapshot(scriptSnapshot())
+        case let .sendToBack(id):
+            try sendToBackFromScript(id)
+            return .snapshot(scriptSnapshot())
+        case .getControls:
+            return .controls(scriptControls())
+        case let .patchControls(patch):
+            patchControlsFromScript(patch)
+            return .controls(scriptControls())
         }
-        return ScriptSnapshot(mode: queueOrderMode, sessions: sessions)
+    }
+
+    private func scriptSnapshot() -> ScriptSnapshot {
+        ScriptSnapshot(mode: queueOrderMode, sessions: sessions, focusedSessionID: resolvedFocusedSession?.id)
+    }
+
+    private func scriptControls() -> ScriptControls {
+        let defaults = UserDefaults.standard
+        return ScriptControls(
+            mode: ScriptQueueMode(queueOrderMode),
+            permissionFirst: defaults.bool(forKey: AppStorageKeys.prioritizePermissionSessions),
+            autoNext: defaults.bool(forKey: AppStorageKeys.autoAdvanceOnBusy),
+            autoRestart: defaults.bool(forKey: AppStorageKeys.autoRestartOnIdle),
+            beacon: defaults.bool(forKey: AppStorageKeys.beaconEnabled),
+            showsHidden: showsHiddenSessions
+        )
     }
 
     private func orderFromScript(_ ids: [UUID]) throws {
@@ -2216,10 +2252,170 @@ extension SessionManager {
         }
     }
 
-    private func applyScriptedState(_ state: SessionState, to selected: [Session]) {
-        guard !selected.isEmpty else { return }
+    private func patchSessionsFromScript(_ selection: ScriptSelection, patch: ScriptSessionPatch) throws {
+        let selected = try selectForScript(selection)
+        let clearsAllBackburners = selection == .all && patch.backburnered == false
+        guard !selected.isEmpty || clearsAllBackburners else { return }
+
         preserveScriptNavigation {
-            applyBatchState(state, to: selected, effects: .scripted)
+            dispositionStore.withBatch {
+                dailyStats.withBatch {
+                    nameStore.withBatch {
+                        noteStore.withBatch {
+                            if clearsAllBackburners {
+                                dispositionStore.clearBackburners()
+                            }
+                            applyScriptedPatch(patch, to: selected)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private struct ResolvedScriptedDisposition {
+        let disposition: SessionDisposition
+        let wakeState: SessionState?
+        let transientOverrides: TransientDispositionOverrides
+    }
+
+    private func applyScriptedPatch(_ patch: ScriptSessionPatch, to selected: [Session]) {
+        let ids = Self.batchInitiatorIDs(in: selected)
+        guard !ids.isEmpty else { return }
+
+        if patch.backburnered != nil || patch.isHidden != nil || patch.isPrioritized != nil {
+            applyScriptedDispositions(patch, initiatorIDs: ids, selected: selected, now: Date())
+        }
+        patch.customName.ifChanged { customName in
+            for id in ids {
+                renameSession(terminalSessionID: id, customName: customName)
+            }
+        }
+        patch.note.ifChanged { note in
+            for id in ids {
+                guard let session = sessions.first(where: { $0.id == id }) else { continue }
+                updateNote(for: session, note: note)
+            }
+        }
+    }
+
+    private func applyScriptedDispositions(
+        _ patch: ScriptSessionPatch,
+        initiatorIDs: [String],
+        selected: [Session],
+        now: Date
+    ) {
+        let batch = makeDispositionBatch(for: selected)
+        for id in initiatorIDs {
+            guard let index = sessionIndex(for: id, batch: batch) else { continue }
+            let resolved = resolvedScriptedDisposition(patch, for: sessions[index], now: now, batch: batch)
+            if !sessions[index].agentSessionIdentity.isPersistent {
+                sessions[index].transientDispositionOverrides = resolved.transientOverrides
+            }
+            synchronizeDisposition(
+                resolved.disposition,
+                sessionID: id,
+                wakeState: resolved.wakeState,
+                now: now,
+                allowsAutomation: false,
+                allowsAnimation: false,
+                batch: batch
+            )
+        }
+    }
+
+    private func resolvedScriptedDisposition(
+        _ patch: ScriptSessionPatch,
+        for session: Session,
+        now: Date,
+        batch: DispositionBatch
+    ) -> ResolvedScriptedDisposition {
+        var disposition = session.disposition
+        var overrides = session.transientDispositionOverrides
+        var wakeState: SessionState?
+
+        if let backburnered = patch.backburnered {
+            if backburnered {
+                if disposition.backburner == nil {
+                    disposition.backburner = backburnerDisposition(for: session, now: now, batch: batch)
+                }
+                overrides.backburner = .set(disposition.backburner)
+            } else {
+                if disposition.backburner != nil || session.state == .backburner {
+                    disposition.backburner = nil
+                    wakeState = .idle
+                }
+                overrides.backburner = .set(nil)
+            }
+        }
+        if let isHidden = patch.isHidden {
+            disposition.isHidden = isHidden
+            overrides.isHidden = isHidden
+        }
+        if let isPrioritized = patch.isPrioritized {
+            disposition.isPrioritized = isPrioritized
+            overrides.isPrioritized = isPrioritized
+        }
+        return ResolvedScriptedDisposition(
+            disposition: disposition,
+            wakeState: wakeState,
+            transientOverrides: overrides
+        )
+    }
+
+    private func dismissSessionsFromScript(_ selection: ScriptSelection) throws {
+        let selected = try selectForScript(selection)
+        guard !selected.isEmpty else { return }
+        let now = Date()
+
+        preserveScriptNavigation {
+            hiddenBindings.withBatch {
+                dailyStats.withBatch {
+                    for session in selected {
+                        dismissSession(sessionID: session.id, now: now, refreshWindowGroups: false)
+                    }
+                    refreshScriptedWindowGroups()
+                }
+            }
+        }
+    }
+
+    private func sendToBackFromScript(_ id: UUID) throws {
+        guard let session = try selectForScript(.ids([id])).first else { throw ScriptError.staleSessions }
+        guard queueOrderMode.reordersQueue, session.isCycleEligible else { return }
+
+        preserveScriptNavigation {
+            animationController.cancel(sessionID: session.id)
+            _ = moveSessionToBackOfQueue(sessionID: session.id, allowsAnimation: false)
+        }
+    }
+
+    private func patchControlsFromScript(_ patch: ScriptControlsPatch) {
+        preserveScriptNavigation {
+            let defaults = UserDefaults.standard
+            if let mode = patch.mode {
+                defaults.set(mode.queueOrderMode.rawValue, forKey: AppStorageKeys.queueOrderMode)
+            }
+            if let permissionFirst = patch.permissionFirst {
+                defaults.set(permissionFirst, forKey: AppStorageKeys.prioritizePermissionSessions)
+            }
+            if let autoNext = patch.autoNext {
+                defaults.set(autoNext, forKey: AppStorageKeys.autoAdvanceOnBusy)
+            }
+            if let autoRestart = patch.autoRestart {
+                defaults.set(autoRestart, forKey: AppStorageKeys.autoRestartOnIdle)
+            }
+            if let beacon = patch.beacon {
+                defaults.set(beacon, forKey: AppStorageKeys.beaconEnabled)
+            }
+            if let showsHidden = patch.showsHidden {
+                showsHiddenSessions = showsHidden
+            }
+            if patch.mode != nil || patch.permissionFirst != nil,
+               QueueOrderSettings.stored() != lastAppliedQueueSettings {
+                animationController.cancelAll()
+                applyQueueOrderSettings()
+            }
         }
     }
 

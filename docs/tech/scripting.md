@@ -1,8 +1,9 @@
 # Local scripting API
 
 [Examples](#examples) · [Routes and snapshots](#routes-and-snapshots) ·
-[Ordering](#ordering) · [Batch state changes](#batch-state-changes) ·
-[Errors and retries](#errors-and-retries) · [Socket access](#socket-access)
+[Ordering](#ordering) · [Session updates and lifecycle](#session-updates-and-lifecycle) ·
+[Controls](#controls) · [Errors and retries](#errors-and-retries) ·
+[Socket access](#socket-access)
 
 While Juggler is running, its versioned JSON API is available at
 `~/Library/Application Support/Juggler/Scripting/api.sock`.
@@ -15,7 +16,8 @@ and `--noproxy '*'` disables proxy routing.
 
 ```bash
 socket="${JUGGLER_SOCKET:-$HOME/Library/Application Support/Juggler/Scripting/api.sock}"
-sessions_url=http://localhost/v1/sessions
+api_url=http://localhost/v1
+sessions_url="$api_url/sessions"
 
 juggler_api() {
   curl -q --unix-socket "$socket" --noproxy '*' --http1.1 \
@@ -39,9 +41,25 @@ Backburner every Claude Code row from a fresh snapshot, including hidden rows.
   set -e
   set -o pipefail
   body=$(juggler_api "$sessions_url" |
-    jq -ce '{ids: [.sessions[] | select(.agent == "claude-code") | .id]}')
-  juggler_api -X POST -H 'Content-Type: application/json' --data-binary "$body" \
-    "$sessions_url/backburner" | jq .
+    jq -ce '{ids: [.sessions[] | select(.agent == "claude-code") | .id], backburnered: true}')
+  juggler_api -X PATCH -H 'Content-Type: application/json' --data-binary "$body" \
+    "$sessions_url" | jq .
+)
+```
+
+Rename, annotate, and prioritize a single session, then clear its note.
+
+```bash
+(
+  set -e
+  set -o pipefail
+  id=$(juggler_api "$sessions_url" | jq -re '.sessions[0].id')
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"customName":"Release PR","note":"waiting on CI","isPrioritized":true}' \
+    "$sessions_url/$id" | jq .
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"note":null}' \
+    "$sessions_url/$id" | jq .
 )
 ```
 
@@ -53,39 +71,65 @@ of row IDs. Juggler applies the list according to the current mode. Run just the
 (
   set -e
   set -o pipefail
-  juggler_api -X POST -H 'Content-Type: application/json' --data-binary '{"all":true}' \
-    "$sessions_url/reactivate" >/dev/null
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"all":true,"backburnered":false}' \
+    "$sessions_url" >/dev/null
   body=$(juggler_api "$sessions_url" | jq -ce '{ids: (.sessions | map(.id) | reverse)}')
   juggler_api -X PUT -H 'Content-Type: application/json' --data-binary "$body" \
     "$sessions_url/order" | jq .
 )
 ```
 
+Read or update queue mode and monitor control-bar toggles.
+
+```bash
+(
+  set -e
+  set -o pipefail
+  juggler_api "$api_url/controls" | jq .
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"mode":"fair","permissionFirst":true,"showsHidden":true}' \
+    "$api_url/controls" | jq .
+)
+```
+
 ## Routes and snapshots
 
-| Method and path | Request |
-|---|---|
-| `GET /v1/sessions` | No body. |
-| `PUT /v1/sessions/order` | `{"ids":[...]}` with every current row ID exactly once, including hidden, working and backburnered rows. An empty array requires an empty queue. |
-| `POST /v1/sessions/backburner` | `{"ids":[...]}` for selected rows or `{"all":true}` for all current rows. |
-| `POST /v1/sessions/reactivate` | `{"ids":[...]}` for selected rows or `{"all":true}` for current rows and any saved backburner choices. |
+| Method and path | Request | Response (`200`) |
+|---|---|---|
+| `GET /v1/sessions` | No body. | `ScriptSnapshot` |
+| `PATCH /v1/sessions` | `{"ids":[...]}` or `{"all":true}` plus at least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`. | `ScriptSnapshot` |
+| `PATCH /v1/sessions/{id}` | At least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`. | `ScriptSnapshot` |
+| `DELETE /v1/sessions/{id}` | No body. Dismisses one row and hides its bindings from hydration. | `ScriptSnapshot` |
+| `POST /v1/sessions/dismiss` | `{"ids":[...]}` or `{"all":true}`. Dismisses selected rows and hides their bindings from hydration. | `ScriptSnapshot` |
+| `PUT /v1/sessions/order` | `{"ids":[...]}` with every current row ID exactly once, including hidden, working and backburnered rows. An empty array requires an empty queue. | `ScriptSnapshot` |
+| `POST /v1/sessions/{id}/send-to-back` | No body. Moves an eligible row to the back of its waiting band in Fair or Prio mode. | `ScriptSnapshot` |
+| `GET /v1/controls` | No body. | `ScriptControls` |
+| `PATCH /v1/controls` | At least one of `mode`, `permissionFirst`, `autoNext`, `autoRestart`, `beacon`, `showsHidden`. | `ScriptControls` |
 
-Send exactly one of the specified fields in each write body. For either POST, `{"ids":[]}`
-is a no-op. Each successful request returns HTTP 200 with a snapshot. The top-level `mode`
-is `fair`, `prio`, `static`, or `grouped`. The `sessions` array contains all tracked rows,
-including hidden rows, in the underlying queue order. Optional fields are omitted when unavailable.
+For batch `PATCH /v1/sessions` and `POST /v1/sessions/dismiss`, send exactly one selector
+(`ids` or `all: true`), and `{"ids":[]}` is a no-op. In patch bodies, omitting a field leaves
+it unchanged; `null` or whitespace-only text clears `customName` or `note`, while `null` is
+rejected for non-nullable boolean, selector, and mode fields.
+
+A `ScriptSnapshot` returns the top-level `mode` (`fair`, `prio`, `static`, or `grouped`) and
+`sessions` containing all tracked rows, including hidden rows, in the underlying queue order.
+Optional fields are omitted when unavailable.
 
 | Row field | Meaning |
 |---|---|
-| `id` | Opaque UUID for the live row. Use this field in write requests. |
+| `id` | Opaque UUID for the live row. Use this field in write requests and `{id}` paths. |
 | `agent` | Agent integration identifier, such as `claude-code`. |
 | `state` | `idle`, `permission`, `working`, `compacting`, or `backburner`. |
 | `isHidden`, `isPrioritized` | Conversation flags for visibility and priority. |
+| `isFocused` | `true` for the single currently resolved focused row, if any. |
 | `terminalType` | Terminal identifier. The wire values are `iterm2`, `kitty`, `wezterm`, and `ghostty`. |
 | `terminalSessionID` | Tracked terminal session identifier. Several tmux panes can share it. |
 | `layoutPaneID` | Optional bare iTerm2 outer pane ID for matching against the host terminal layout. For remote tmux, it appears once Juggler has learned the local pane binding. Several rows can share it. |
 | `tmuxPane` | Optional tmux pane identifier. |
 | `displayName` | Custom name, then tmux session name for tmux rows or tab name for other rows, then project folder. |
+| `customName` | Optional user-set custom name. |
+| `note` | Optional user-set note. |
 | `projectPath` | Project path reported for the session, which can refer to a remote host. |
 | `terminalWindowName`, `terminalTabName` | Optional terminal window and tab names. |
 
@@ -108,20 +152,36 @@ in a permutation. [Snapshot fields](../../juggler/Models/ScriptSession.swift)
 
 An order request arranges the current queue once. It preserves the mode, priority flags,
 and state timestamps, and settles running section animations. Later hooks and UI changes use
-the usual placement rules. Changing modes, clearing the queue, or using Reset Sessions
-clears the scripted group order. An app restart starts with ordinary placement.
+the usual placement rules. Changing modes, clearing the queue, dismissing all rows, or using
+Reset Sessions clears the scripted group order. An app restart starts with ordinary placement.
 
-## Batch state changes
+`POST /v1/sessions/{id}/send-to-back` moves an eligible waiting row to the bottom of its
+waiting band in Fair or Prio mode without animation or focus changes. In Static or Grouped
+mode, or for busy, backburnered, or hidden rows, it is an idempotent no-op returning `200`.
 
-Backburner parks selected rows in any other state, including busy rows, and accounts for
-elapsed busy time. Reactivate moves selected backburnered rows to idle. The `all` form of
-reactivate also clears saved backburner choices for conversations with no current row.
-Reset Sessions clears tracked rows and saved dispositions.
+## Session updates and lifecycle
 
-Juggler applies batches in current queue order. Backburner choices for a known conversation
-are shared across its tracked rows, so selecting one can also change the others. Rows whose
-conversation identity is still provisional are handled individually. A batch uses one transition
-timestamp and groups writes to the disposition and busy-time stores.
+- **`backburnered: true`** parks selected rows in any other state, including busy rows, and
+  accounts for elapsed busy time. Re-sending `backburnered: true` on an already backburnered
+  row keeps its original timestamp.
+- **`backburnered: false`** moves selected backburnered rows to `idle` and leaves working rows
+  untouched. With `{"all":true,"backburnered":false}`, Juggler also clears saved backburner
+  choices for conversations with no current row.
+- **`isHidden`** and **`isPrioritized`** update conversation visibility and Fair-mode priority
+  flags. Changing `isPrioritized` in Fair mode reconciles queue placement without animation.
+- **`customName`** and **`note`** normalize whitespace and newlines (matching the UI editors).
+  Passing `null` or whitespace-only text clears the value.
+- **Dismiss (`DELETE /v1/sessions/{id}` and `POST /v1/sessions/dismiss`)** removes the
+  selected rows, credits in-progress busy time, refreshes scripted window groups, and hides
+  each row's hooklinesinker bindings from hydration until they report newer activity.
+  Reset Sessions clears tracked rows and saved dispositions.
+
+Juggler applies batches in current queue order. Dispositions, custom names, and notes for a
+known conversation are shared across its tracked rows, so selecting one updates the others.
+Rows whose conversation identity is still provisional are handled individually and retain
+their scripted overrides if their real conversation identity arrives later. A batch uses one
+transition timestamp and groups writes to the disposition, name, note, hidden-binding, and
+busy-time stores.
 
 Scripted changes skip transition animations and automatic activation. They preserve terminal
 focus and reconcile the cycling position to its previous row when it is still eligible. Later
@@ -129,12 +189,30 @@ live activity continues to drive the usual updates and can wake a backburnered c
 The scripting routes only change Juggler's tracking state.
 [Command implementation](../../juggler/Managers/SessionManager.swift)
 
+## Controls
+
+`GET /v1/controls` and `PATCH /v1/controls` read and update queue ordering and the monitor
+control-bar toggles:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mode` | string | Queue order mode: `fair`, `prio`, `static`, or `grouped`. |
+| `permissionFirst` | boolean | Keep permission-waiting rows ahead of ordinary idle rows (Fair and Prio). |
+| `autoNext` | boolean | Auto-advance to the next idle session when the current session becomes busy. |
+| `autoRestart` | boolean | Auto-activate a newly idle session when no session is waiting. |
+| `beacon` | boolean | Show the floating beacon overlay on activation. |
+| `showsHidden` | boolean | Show hidden rows in the session list. |
+
+Updating `mode` or `permissionFirst` to a new value cancels running section animations and
+reorders the queue synchronously while preserving cycling navigation. Updating only
+non-ordering toggles leaves the current order and any running animations intact.
+
 ## Errors and retries
 
 | HTTP status | JSON `error` | Meaning |
 |---|---|---|
-| 400 | `invalid_request` | Malformed request or JSON, wrong shape, invalid UUID, or repeated ID. |
-| 404 | `not_found` | Unknown path. |
+| 400 | `invalid_request` | Malformed request or JSON, wrong shape, empty patch, unknown or duplicate key, invalid value, or repeated ID. |
+| 404 | `not_found` | Unknown path or non-UUID session path segment. |
 | 405 | `method_not_allowed` | Wrong method for a known path. The response includes `Allow`. |
 | 409 | `stale_sessions` | A supplied ID is no longer current, or an order omits a current row. |
 | 413 | `request_too_large` | Request head exceeds 16 KiB, including its delimiter, or the declared body exceeds 1 MiB. |
@@ -157,8 +235,9 @@ the current snapshot before retrying because the write may already have taken ef
 The listener is independent of the hook server and accepts one HTTP/1.1 request per connection.
 Send a valid `Host` header. Writes require UTF-8 JSON with `Content-Type: application/json`
 and an exact `Content-Length`. Send fixed-length bodies and omit `Transfer-Encoding` and
-`Expect`. The listener admits at most 16 clients and gives each five seconds to complete.
-An excess or timed-out connection can close without a JSON response.
+`Expect`. Payloads must be flat JSON objects without duplicate keys, unknown keys, trailing
+commas, or NUL bytes. The listener admits at most 16 clients and gives each five seconds to
+complete. An excess or timed-out connection can close without a JSON response.
 [HTTP parser](../../juggler/Services/ScriptingAPI.swift)
 
 Access relies on filesystem permissions. The `Scripting` directory must belong to Juggler's
