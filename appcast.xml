@@ -166,5 +166,11 @@
             <pubDate>Tue, 15 Dec 2026 17:04:26 +0000</pubDate>
             <enclosure url="https://github.com/nielsmadan/juggler/releases/download/v1.15.0/Juggler.zip" length="9769181" type="application/octet-stream" sparkle:edSignature="jmpmGK8PlH8Rsx8F1rZXMDLejzk3RBoZPCHo0+Q/TqkH1tb4GCfBoGnKHoHiXelzvYx7w5QpCdyyEjadjxfnBg==" />
         </item>
+        <item>
+            <title>Version 1.16.0</title>
+            <sparkle:version>1.16.0</sparkle:version>
+            <pubDate>Sat, 19 Dec 2026 21:32:16 +0000</pubDate>
+            <enclosure url="https://github.com/nielsmadan/juggler/releases/download/v1.16.0/Juggler.zip" length="11649571" type="application/octet-stream" sparkle:edSignature="R3a1lcMyx8YZQ7bcK3qqCIfamLtc/c7tAp/D1/Nkk94u1HDG6f93IohlCfhqT21etxj8STWX1LbY5h4swL5TDw==" />
+        </item>
     </channel>
 </rss>
