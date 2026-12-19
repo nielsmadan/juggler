@@ -1,10 +1,10 @@
 {
   "hooklinesinker": {
     "repository": "nielsmadan/hooklinesinker",
-    "version": "1.6.0",
-    "commit": "15ae8236fe7dcae12b2f8f095d4bd0374d7d4c16",
+    "version": "1.8.0",
+    "commit": "8a992350dbbcf9ebb6cd0e589d9661111c5eed0d",
     "assets": {
-      "hooklinesinker-macos-universal": "sha256:5a523c93de51b114292b37a58a51a1c158777e1c6d4478d9f2a4b0531d431aab"
+      "hooklinesinker-macos-universal": "sha256:ad1e7d1af29d0c611ac4d7d3aad42eed2d7e7738c459140292103c067e8f0266"
     },
     "references": [
       {
