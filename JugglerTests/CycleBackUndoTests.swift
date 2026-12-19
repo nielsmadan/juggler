@@ -31,6 +31,24 @@ struct CycleBackUndoTests {
         #expect(manager.cycleBackToForwardOrigin(now: t + 2) == nil)
     }
 
+    @Test func undoReturnsToAnOriginWhoseConversationIdentityArrivesAfterCycling() throws {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.autoAdvanceOnBusy)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        let manager = TestFixtures.isolatedSessionManager()
+        let provisional = makeSession("A", agentSessionID: "")
+        let target = makeSession("B")
+        manager.testSetSessions([provisional, target])
+        manager.testSetFocusedSessionID(provisional.id)
+        let now = Date()
+        #expect(manager.cycleForward(now: now)?.scriptID == target.scriptID)
+        manager.addOrUpdateSession(agentSessionID: "identified", terminalSessionID: "A", projectPath: "/test",
+                                   state: .working, event: "SessionStart")
+        let identified = try #require(manager.sessions.first { $0.agentSessionID == "identified" })
+        #expect(manager.cycleBackToForwardOrigin(now: now + 1)?.scriptID == identified.scriptID)
+    }
+
     @Test func undoOutsideTheWindowDoesNothing() {
         let restore = preserveDefaults(AppStorageKeys.queueOrderMode)
         defer { restore() }

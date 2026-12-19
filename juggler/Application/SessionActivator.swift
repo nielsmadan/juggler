@@ -7,7 +7,7 @@ enum SessionActivationPolicy {
     case notification(SessionNotificationTarget)
 
     func resolve(_ requested: Session, in manager: SessionManager) -> Session? {
-        guard let current = manager.sessions.first(where: { $0.id == requested.id }),
+        guard let current = manager.sessions.first(where: { $0.scriptID == requested.scriptID }),
               current.agentSessionIdentity == requested.agentSessionIdentity else { return nil }
         switch self {
         case .explicit:
@@ -19,8 +19,7 @@ enum SessionActivationPolicy {
                   current.automationToken == requested.automationToken else { return nil }
             return current
         case let .notification(target):
-            guard target.sessionID == requested.id else { return nil }
-            return manager.session(for: target)
+            return manager.session(for: target)?.scriptID == current.scriptID ? current : nil
         }
     }
 }
@@ -162,7 +161,7 @@ final class SessionActivator {
         trigger: ActivationTrigger,
         policy: SessionActivationPolicy
     ) async -> (outcome: SessionActivationOutcome, invalidated: Bool) {
-        guard policy.resolve(session, in: sessionManager) != nil, !Task.isCancelled else {
+        guard let session = policy.resolve(session, in: sessionManager), !Task.isCancelled else {
             return (.unavailable, true)
         }
         var token: SessionManager.ActivationToken?
@@ -177,7 +176,8 @@ final class SessionActivator {
                 sessionManager: sessionManager,
                 registry: registry,
                 revalidate: { requested in
-                    guard !Task.isCancelled, let current = policy.resolve(requested, in: self.sessionManager) else {
+                    guard !Task.isCancelled, let current = policy.resolve(requested, in: self.sessionManager),
+                          current.terminalType == requested.terminalType else {
                         throw SessionActivationError.invalidated
                     }
                     if case let .automatic(request) = policy {
@@ -185,6 +185,11 @@ final class SessionActivator {
                     }
                     token = self.sessionManager.beginActivation(targetSessionID: current.id, trigger: trigger)
                     return current
+                },
+                validateCurrentActivation: { current in
+                    guard let token, self.sessionManager.isCurrentActivation(token, for: current) else {
+                        throw SessionActivationError.invalidated
+                    }
                 }
             )
             if case let .automatic(request) = policy, let token {

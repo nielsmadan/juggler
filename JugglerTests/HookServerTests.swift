@@ -881,7 +881,7 @@ struct HookServerTests {
 
     @Test @MainActor func processRequest_postKittyEvent_focusChanged_updatesFocusedSession() async {
         let manager = SessionManager()
-        manager.testSetSessions([makeSession("42")])
+        manager.testSetSessions([makeSession("42", terminalType: .kitty)])
         let server = HookServer(sessionManager: manager)
 
         let response = await server.processRequest(
@@ -889,14 +889,14 @@ struct HookServerTests {
         )
 
         #expect(response.status == 200)
-        #expect(manager.focusedSessionID == "42")
+        #expect(manager.focusedSessionID == "kitty:42")
     }
 
     @Test @MainActor func processRequest_postKittyEvent_sessionTerminated_removesMatchingSessions() async {
         let manager = SessionManager()
         manager.testSetSessions([
-            makeSession("42"),
-            makeSession("99")
+            makeSession("42", terminalType: .kitty),
+            makeSession("99", terminalType: .kitty)
         ])
         let server = HookServer(sessionManager: manager)
 
@@ -1260,6 +1260,27 @@ struct HookServerTests {
 struct HookServerStatusTests {
     private actor TerminalInfoBridge: TerminalBridge {
         private(set) var startupRetryRequests = 0
+        private let prefix: String
+        private let blocksInfo: Bool
+        private let releaseGate = AsyncStream<Void>.makeStream()
+        private var requested = false
+
+        init(prefix: String = "Tab", blocksInfo: Bool = false) {
+            self.prefix = prefix
+            self.blocksInfo = blocksInfo
+        }
+
+        func waitForInfoRequest() async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !requested, ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return requested
+        }
+
+        func releaseInfo() {
+            releaseGate.continuation.finish()
+        }
 
         func start() async throws {}
         func retryFailedStartup() async { startupRetryRequests += 1 }
@@ -1272,9 +1293,13 @@ struct HookServerStatusTests {
         ) async throws {}
 
         func getSessionInfo(sessionID: String) async throws -> TerminalSessionInfo? {
-            TerminalSessionInfo(
+            requested = true
+            if blocksInfo {
+                for await _ in releaseGate.stream {}
+            }
+            return TerminalSessionInfo(
                 id: sessionID,
-                tabName: "Tab \(sessionID)",
+                tabName: "\(prefix) \(sessionID)",
                 windowName: "Window",
                 tabIndex: 0,
                 paneIndex: 0,
@@ -1282,6 +1307,36 @@ struct HookServerStatusTests {
                 isActive: false
             )
         }
+    }
+
+    @Test @MainActor func delayedMetadataFromThePreviousTerminalCannotChangeTheMovedRow() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let registry = TerminalBridgeRegistry()
+        let kitty = TerminalInfoBridge(prefix: "Kitty", blocksInfo: true)
+        let wezterm = TerminalInfoBridge(prefix: "WezTerm")
+        await registry.register(kitty, for: .kitty)
+        await registry.register(wezterm, for: .wezterm)
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: registry)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(terminalSessionID: "4", terminalType: "kitty"))
+        guard await kitty.waitForInfoRequest() else {
+            Issue.record("Kitty metadata request did not start")
+            await kitty.releaseInfo()
+            await server.stop()
+            return
+        }
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            observedAt: "2026-09-04T12:00:01Z", terminalSessionID: "4", terminalType: "wezterm"
+        ))
+        #expect(await wezterm.waitForInfoRequest())
+        let deadline = ContinuousClock.now + .seconds(5)
+        while manager.sessions.first?.terminalTabName != "WezTerm 4", ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(manager.sessions.first?.terminalTabName == "WezTerm 4")
+        await kitty.releaseInfo()
+        await server.waitForTerminalRefreshes()
+        #expect(manager.sessions.first?.terminalTabName == "WezTerm 4")
+        await server.stop()
     }
 
     @Test func statusPayloadDecodesProtocolOne() throws {
@@ -1326,8 +1381,17 @@ struct HookServerStatusTests {
         #expect(payload.git?.branch == "main")
         #expect(payload.git?.repo == "juggler")
         #expect(payload.remoteHost == "build-box")
-        #expect(payload.compositeSessionID == "s1:%1")
+        #expect(payload.rowID == "kitty:s1:%1")
         #expect(payload.resolvedTerminalType == .kitty)
+    }
+
+    @Test @MainActor func oversizedRetainedIdentityIsRejectedAtIngress() async {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager)
+        let body = TestFixtures.statusJSON(bindingId: String(repeating: "x", count: 100_000), running: false)
+        let response = await server.processRequest(HTTPRequest(method: "POST", path: "/hook", body: body))
+        #expect(response.status == 400)
+        await server.stop()
     }
 
     @Test func statusPayloadCarriesCwdOnSessionNotTerminal() throws {
@@ -1593,6 +1657,58 @@ struct HookServerStatusTests {
         #expect(manager.sessions.map(\.agentSessionID) == ["later"])
     }
 
+    @Test @MainActor func anEndAtThePreviousAddressLetsTheMovedPanesReconciliationFinish() async throws {
+        let candidate = TestFixtures.statusJSON(
+            bindingId: "candidate", event: "Stop", observedAt: "2026-09-04T12:00:02Z",
+            sessionID: "next", terminalSessionID: "new"
+        )
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([candidate]))
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", sessionID: "previous", terminalSessionID: "old"
+        ))
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", observedAt: "2026-09-04T12:00:01Z",
+            sessionID: "previous", terminalSessionID: "new"
+        ))
+        await server.handleStatusForTesting(candidate)
+        #expect(manager.sessions.map(\.agentSessionID) == ["previous"])
+
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", event: "SessionEnd", running: false, observedAt: "2026-09-04T12:00:03Z",
+            sessionID: "previous", terminalSessionID: "old"
+        ))
+        #expect(manager.sessions.isEmpty)
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+
+        #expect(manager.sessions.map(\.id) == ["new"])
+        #expect(manager.sessions.map(\.agentSessionID) == ["next"])
+    }
+
+    @Test @MainActor func aMoveAwayReleasesThePreviousPanesPendingReconciliation() async throws {
+        let candidate = TestFixtures.statusJSON(
+            bindingId: "candidate", event: "Stop", observedAt: "2026-09-04T12:00:02Z",
+            sessionID: "next", terminalSessionID: "old"
+        )
+        let ledger = try BlockingSessionLedger(snapshot: Self.snapshot([candidate]))
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(sessionManager: manager, loadRunningSessions: { await ledger.load() })
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", sessionID: "previous", terminalSessionID: "old"
+        ))
+        await server.handleStatusForTesting(candidate)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", observedAt: "2026-09-04T12:00:03Z", sessionID: "previous", terminalSessionID: "moved"
+        ))
+        await ledger.release()
+        await server.waitForSessionReconciliations()
+        #expect(manager.sessions.first { $0.agentSessionID == "previous" }?.terminalSessionID == "moved")
+        #expect(manager.sessions.first { $0.agentSessionID == "next" }?.terminalSessionID == "old")
+        await server.stop()
+    }
+
     @Test(arguments: [true, false])
     @MainActor func reconciliationKeepsTheFinalStatusWithinTheSameSecond(stopArrivesLive: Bool) async throws {
         let working = TestFixtures.statusJSON(
@@ -1831,10 +1947,10 @@ struct HookServerStatusTests {
         await server.handleStatusForTesting(TestFixtures.statusJSON(bindingId: "live", terminalSessionID: "live"))
         await server.waitForTerminalRefreshes()
 
-        #expect(manager.sessions.map(\.id).sorted() == ["live", "restored", "wezterm"])
+        #expect(manager.sessions.map(\.id).sorted() == ["live", "restored", "wezterm:wezterm"])
         #expect(manager.sessions.first { $0.id == "restored" }?.terminalTabName == nil)
         #expect(manager.sessions.first { $0.id == "live" }?.terminalTabName == nil)
-        #expect(manager.sessions.first { $0.id == "wezterm" }?.terminalTabName == "Tab wezterm")
+        #expect(manager.sessions.first { $0.id == "wezterm:wezterm" }?.terminalTabName == "Tab wezterm")
         #expect(await bridge.startupRetryRequests == 2)
 
         await server.iterm2DaemonDidBecomeReady()
@@ -2074,14 +2190,14 @@ struct HookServerStatusTests {
                 await server.handleStatusForTesting(working)
                 await server.handleStatusForTesting(TestFixtures.statusJSON(
                     bindingId: "new-binding", agent: "codex", event: "PermissionRequest",
-                    phase: "permission", sessionID: "current"
+                    phase: "permission", observedAt: "2026-09-04T12:00:01Z", sessionID: "current"
                 ))
                 await ledger.release()
                 await server.waitForSessionReconciliations()
 
                 await server.handleStatusForTesting(TestFixtures.statusJSON(
                     bindingId: "new-binding", agent: "codex", event: "child:PreToolUse",
-                    phase: "permission", sessionID: "current"
+                    phase: "permission", observedAt: "2026-09-04T12:00:01Z", sessionID: "current"
                 ))
 
                 #expect(manager.sessions.map(\.agentSessionID) == ["current"])
@@ -2200,6 +2316,718 @@ private final class NotificationRecorder {
 
     func record(_ title: String) {
         titles.append(title)
+    }
+}
+
+@Suite("HookServer — binding relocation", .serialized)
+@MainActor
+struct HookServerBindingRelocationTests {
+    private let oldTerminal = "w0t0p0:old-pane"
+    private let newTerminal = "w0t1p0:new-pane"
+
+    private func status(_ terminal: String?, at second: Int, binding: String = "studio-binding",
+                        conversation: String = "conversation", event: String = "Stop", phase: String = "idle",
+                        running: Bool = true, agent: String = "claude", terminalType: String = "iterm2",
+                        remoteHost: String? = "niels@studio", tmuxName: String? = "work") -> String {
+        TestFixtures.statusJSON(
+            bindingId: binding, agent: agent, event: event, phase: phase, running: running,
+            observedAt: String(format: "2026-09-04T12:00:%02dZ", second), sessionID: conversation,
+            terminalSessionID: terminal, terminalType: terminalType, tmuxPane: "%0",
+            tmuxSessionName: tmuxName, remoteHost: remoteHost
+        )
+    }
+
+    private func server(for manager: SessionManager) -> HookServer {
+        HookServer(
+            sessionManager: manager,
+            terminalBridgeRegistry: TerminalBridgeRegistry(),
+            notificationSink: { _, _ in }
+        )
+    }
+
+    @Test func aMovedBindingKeepsItsRowDispositionAndActivationAddress() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.updateFocusedSession(terminalSessionID: "old-pane", focusTerminalType: .iterm2)
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, event: "UserPromptSubmit", phase: "working"))
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "other", conversation: "other"))
+        let oldID = "\(oldTerminal):%0"
+        let newID = "\(newTerminal):%0"
+        let initial = try #require(manager.sessions.first { $0.id == oldID })
+        #expect(initial.liveHostPaneID == "old-pane")
+        manager.renameSession(terminalSessionID: oldID, customName: "Studio session")
+        #expect(manager.updateNote(for: initial, note: "Keep the note"))
+        manager.setSessionPrioritized(sessionID: oldID, isPrioritized: true)
+        manager.setSessionHidden(sessionID: oldID, isHidden: true)
+        manager.backburnerSession(terminalSessionID: oldID)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: oldTerminal,
+            terminalType: .iterm2,
+            tabName: "Old tab",
+            windowName: "Old window",
+            paneIndex: 2,
+            paneCount: 3
+        )
+        let before = try #require(manager.sessions.first { $0.id == oldID })
+        let order = manager.sessions.map(\.scriptID)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 2))
+        await server.handleStatusForTesting(status(oldTerminal, at: 1, event: "UserPromptSubmit", phase: "working"))
+        await server.terminalDidClose("old-pane", terminalType: .iterm2)
+
+        #expect(manager.sessions.map(\.scriptID) == order)
+        let moved = try #require(manager.sessions.first { $0.id == newID })
+        #expect(moved.scriptID == before.scriptID)
+        #expect(moved.startedAt == before.startedAt)
+        #expect(moved.busyTimeToday == before.busyTimeToday)
+        #expect(moved.turnCount == before.turnCount)
+        #expect(moved.state == .backburner)
+        #expect(moved.disposition == before.disposition)
+        #expect(moved.customName == "Studio session")
+        #expect(moved.note == "Keep the note")
+        #expect(moved.liveHostPaneID == newTerminal)
+        #expect(moved.paneIndex == 0)
+        #expect(moved.paneCount == 1)
+        #expect(moved.terminalTabName == nil)
+        #expect(moved.terminalWindowName == nil)
+        #expect(ScriptSession(moved).layoutPaneID == "new-pane")
+
+        await server.handleStatusForTesting(status(newTerminal, at: 3, event: "UserPromptSubmit", phase: "working"))
+        let woken = try #require(manager.sessions.first { $0.id == newID })
+        #expect(woken.liveHostPaneID == newTerminal)
+        #expect(woken.state == .working)
+        #expect(woken.turnCount == before.turnCount + 1)
+        #expect(woken.isHidden && woken.isPrioritized)
+        await server.stop()
+    }
+
+    @Test func focusAndNotificationsUseTheMovedRow() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let recorder = NotificationRecorder()
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: TerminalBridgeRegistry(),
+                                notificationSink: { title, _ in recorder.record(title) })
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        let target = try #require(manager.makeNotificationTarget(sessionID: original.id))
+        manager.recordLastNotification(target)
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 0))
+
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        #expect(manager.focusedSessionID == newTerminal)
+        #expect(manager.focusedTrackedSession?.scriptID == original.scriptID)
+        #expect(recorder.titles == ["Session Idle"])
+        #expect(manager.lastNotifiedSessionID == "\(newTerminal):%0")
+
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let reveal = try #require(manager.monitorReveal)
+        #expect(manager.session(for: reveal)?.scriptID == original.scriptID)
+        let outcome = await activator.activate(session: original, trigger: .notification, policy: .notification(target))
+        guard case let .activated(activated) = outcome else {
+            Issue.record("Expected the notification to activate the moved row")
+            return
+        }
+        #expect(activated.scriptID == original.scriptID)
+        #expect(activated.terminalSessionID == newTerminal)
+        #expect(await bridge.recordedActivationCalls() == [newTerminal])
+
+        await server.handleStatusForTesting(status(oldTerminal, at: 1, binding: "reused-address"))
+        manager.removeSession(sessionID: original.id)
+        #expect(manager.lastNotifiedSessionID == "\(newTerminal):%0")
+        manager.setSessionHidden(sessionID: "\(newTerminal):%0", isHidden: true)
+        #expect(manager.lastNotificationTarget == nil)
+        await server.stop()
+    }
+
+    @Test func aFailedActivationOfTheOldAddressCannotRemoveItsNewOccupant() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { nil }
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, binding: "new-occupant"))
+        let occupant = try #require(manager.sessions.first { $0.id == original.id })
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge(behaviors: [oldTerminal: .sessionNotFound])
+        await registry.register(bridge, for: .iterm2)
+
+        await #expect(throws: TerminalBridgeError.self) {
+            try await TerminalActivation.activate(session: original, trigger: .hotkey, sessionManager: manager,
+                                                  registry: registry)
+        }
+
+        #expect(await bridge.recordedActivationCalls() == [oldTerminal])
+        #expect(Set(manager.sessions.map(\.scriptID)) == [original.scriptID, occupant.scriptID])
+        await server.stop()
+    }
+
+    @Test func aSameSecondMoveCanClaimAnOccupiedAddressWithoutLosingFocus() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+        await server.handleStatusForTesting(status(newTerminal, at: 1, binding: "old-occupant", conversation: "other"))
+        #expect(manager.focusedSessionID == "\(newTerminal):%0")
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await server.handleStatusForTesting(status(newTerminal, at: 3, binding: "old-occupant", conversation: "other",
+                                                   event: "SessionEnd", running: false))
+
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        #expect(manager.focusedTrackedSession?.scriptID == original.scriptID)
+        await server.stop()
+    }
+
+    @Test func aMovedAndAFocusBoundRemoteSessionSharingAPaneRemainAmbiguous() async {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "other", conversation: "other"))
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+
+        #expect(Set(manager.sessions.compactMap(\.liveHostPaneID)) == ["new-pane", newTerminal])
+        #expect(manager.focusedTrackedSession == nil)
+        await server.stop()
+    }
+
+    @Test func aTerminalTypeMoveIgnoresTheOldTerminalsMetadataAndClose() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .kitty }
+        manager.isTerminalAppActive = true
+        let server = server(for: manager)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", terminalSessionID: "4", terminalType: "kitty", tmuxPane: "%0"
+        ))
+        manager.updateFocusedSession(terminalSessionID: "4", focusTerminalType: .kitty)
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "moving", observedAt: "2026-09-04T12:00:01Z",
+            terminalSessionID: "4", terminalType: "wezterm", tmuxPane: "%0"
+        ))
+        manager.updateSessionTerminalInfo(terminalSessionID: "4", terminalType: .wezterm,
+                                          tabName: "New tab", paneIndex: 0, paneCount: 1)
+        manager.updateSessionTerminalInfo(terminalSessionID: "4", terminalType: .kitty,
+                                          tabName: "Old tab", paneIndex: 1, paneCount: 2)
+        await server.terminalDidClose("4", terminalType: .kitty)
+
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        #expect(manager.sessions.first?.terminalType == .wezterm)
+        #expect(manager.focusedCommandSession == nil)
+        #expect(manager.sessions.first?.terminalTabName == "New tab")
+        #expect(manager.sessions.first?.paneCount == 1)
+        await server.stop()
+    }
+
+    @Test(arguments: [SessionActivatorMockBridge.Behavior.suspends, .suspendsThenFails])
+    func relocationInvalidatesAnInFlightActivation(behavior: SessionActivatorMockBridge.Behavior) async throws {
+        let restore = preserveDefaults(AppStorageKeys.highlightOnGuiSelect)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnGuiSelect)
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { nil }
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge(behaviors: [oldTerminal: behavior])
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let activation = Task { await activator.activate(session: original, trigger: .guiSelect, policy: .explicit) }
+        await bridge.waitUntilActivationStarts(oldTerminal)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await bridge.completeActivation(oldTerminal)
+
+        guard case .unavailable = await activation.value else {
+            Issue.record("Expected stale activation to be unavailable")
+            await server.stop()
+            return
+        }
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        #expect(await bridge.recordedHighlightCalls().isEmpty)
+        await server.stop()
+    }
+
+    @Test func relocationDuringTheMissingPaneProbeInvalidatesTheFailure() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { nil }
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge(behaviors: [oldTerminal: .commandFailsWithLookup])
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let activation = Task { await activator.activate(session: original, trigger: .guiSelect, policy: .explicit) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await !bridge.probeStarted,
+              ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await bridge.probeStarted)
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await bridge.releaseProbe()
+        guard case .unavailable = await activation.value else {
+            Issue.record("Expected the stale failure to be unavailable")
+            await server.stop()
+            return
+        }
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        await server.stop()
+    }
+
+    @Test func aDelayedMissingPaneErrorCannotRemoveARowThatMovedAwayAndBack() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { nil }
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge(behaviors: [oldTerminal: .suspendsThenNotFound])
+        await registry.register(bridge, for: .iterm2)
+        let activation = Task {
+            try await TerminalActivation.activate(session: original, trigger: .hotkey, sessionManager: manager,
+                                                  registry: registry)
+        }
+        await bridge.waitUntilActivationStarts(oldTerminal)
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2))
+        await bridge.completeActivation(oldTerminal)
+        await #expect(throws: TerminalBridgeError.self) { try await activation.value }
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        await server.stop()
+    }
+
+    @Test func offFocusSelectionAndAnOpenRenameFollowTheSameRow() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "other", conversation: "other"))
+        let original = try #require(manager.sessions.first { $0.id == "\(oldTerminal):%0" })
+        let controller = SessionListController()
+        controller.syncSelection(sessions: manager.listedSessions)
+        controller.setSelection(toSessionID: original.id, syncColor: false, sessionManager: manager)
+
+        await server.handleStatusForTesting(status("intermediate", at: 1))
+        controller.syncSelection(sessions: manager.listedSessions,
+                                 renderedSessions: manager.listedSessions.filter { $0.scriptID != original.scriptID })
+        await server.handleStatusForTesting(status(newTerminal, at: 2))
+        await server.handleStatusForTesting(status(oldTerminal, at: 3, binding: "occupant", conversation: "occupant"))
+        manager.renameSession(terminalSessionID: original.id, customName: "New occupant")
+        controller.syncSelection(sessions: manager.listedSessions)
+        manager.renameSession(for: original, customName: "Relocated session")
+
+        #expect(controller.selectedSessionID == "\(newTerminal):%0")
+        #expect(manager.sessions.first { $0.scriptID == original.scriptID }?.customName == "Relocated session")
+        #expect(manager.sessions.first { $0.id == original.id }?.customName == "New occupant")
+        await server.stop()
+    }
+
+    @Test func olderStatusesCannotRollBackOrResurrectAMovedBinding() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, phase: "working"))
+        await server.handleStatusForTesting(status(newTerminal, at: 3))
+        let moved = try #require(manager.sessions.first)
+
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, phase: "working"))
+        await server.handleStatusForTesting(status(newTerminal, at: 1, phase: "permission"))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, event: "SessionEnd", running: false))
+        await server.handleStatusForTesting(status(nil, at: 2))
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        #expect(manager.sessions.first?.scriptID == moved.scriptID)
+        #expect(manager.sessions.first?.state == .idle)
+
+        await server.handleStatusForTesting(status(oldTerminal, at: 4, event: "SessionEnd", running: false))
+        await server.handleStatusForTesting(status(newTerminal, at: 3, phase: "working"))
+        #expect(manager.sessions.isEmpty)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 5))
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "studio-binding", event: "SessionEnd", running: false,
+            observedAt: "2026-09-04T12:00:06Z", sessionID: "conversation", terminalSessionID: nil,
+            remoteHost: "niels@studio"
+        ))
+        #expect(manager.sessions.isEmpty)
+        await server.stop()
+    }
+
+    @Test func separateBindingsOfTheSameConversationMoveAndEndIndependently() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "other"))
+        let original = try #require(manager.sessions.first { $0.id == "\(oldTerminal):%0" })
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(Set(manager.sessions.map(\.id)) == ["\(newTerminal):%0", "other-terminal:%0"])
+
+        await server.handleStatusForTesting(status(nil, at: 2, binding: "other"))
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        await server.handleStatusForTesting(status(
+            newTerminal,
+            at: 3,
+            binding: "other",
+            event: "SessionEnd",
+            running: false
+        ))
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        await server.stop()
+    }
+
+    @Test func previousBindingCannotMoveOrEndItsReplacement() async {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, binding: "replacement", phase: "working"))
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(Set(manager.sessions.map(\.id)) == ["\(oldTerminal):%0", "\(newTerminal):%0"])
+        await server.handleStatusForTesting(status(oldTerminal, at: 1, phase: "permission"))
+        await server.handleStatusForTesting(status(oldTerminal, at: 3, event: "SessionEnd", running: false))
+        await server.handleStatusForTesting(status(nil, at: 4))
+
+        #expect(manager.sessions.map(\.id) == ["\(oldTerminal):%0"])
+        #expect(manager.sessions.first?.state == .working)
+        #expect(manager.sessions.first?.currentHookBinding?.id == "replacement")
+        await server.stop()
+    }
+
+    @Test func dismissingAReplacementDoesNotSuppressAnIndependentMovedBinding() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, binding: "replacement"))
+        let movedStatus = status(newTerminal, at: 3)
+        await server.handleStatusForTesting(movedStatus)
+        manager.dismissSession(sessionID: "\(oldTerminal):%0")
+        let moved = try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(movedStatus.utf8))
+        #expect(manager.isHiddenFromHydration(moved) == false)
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        await server.stop()
+    }
+
+    @Test func detachRemembersTheBindingTimeAndAReattachRestoresDisposition() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.updateFocusedSession(terminalSessionID: "old-pane", focusTerminalType: .iterm2)
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        manager.renameSession(terminalSessionID: "\(oldTerminal):%0", customName: "Studio")
+        manager.backburnerSession(terminalSessionID: "\(oldTerminal):%0")
+        let disposition = try #require(manager.sessions.first?.disposition)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1, binding: "occupant", conversation: "other"))
+        await server.handleStatusForTesting(status(nil, at: 2))
+        await server.handleStatusForTesting(status(oldTerminal, at: 1))
+        #expect(manager.sessions.map(\.agentSessionID) == ["other"])
+
+        await server.handleStatusForTesting(status(newTerminal, at: 3))
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        #expect(manager.sessions.first?.customName == "Studio")
+        #expect(manager.sessions.first?.disposition == disposition)
+        #expect(manager.sessions.first?.liveHostPaneID == newTerminal)
+        await server.stop()
+    }
+
+    @Test func anEndedBindingCannotBeCreatedByAnOlderEventEvenWithoutARow() async {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, event: "SessionEnd", running: false))
+        await server.handleStatusForTesting(status(oldTerminal, at: 1))
+        #expect(manager.sessions.isEmpty)
+
+        manager.completeSessionReset()
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        await server.stop()
+    }
+
+    @Test func aHydratedRowMovesOnTheFirstLiveStatus() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        let original = try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(status(oldTerminal, at: 0).utf8))
+        await server.hydrate([original])
+        let scriptID = try #require(manager.sessions.first?.scriptID)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await server.hydrate([original])
+
+        #expect(manager.sessions.map(\.id) == ["\(newTerminal):%0"])
+        #expect(manager.sessions.first?.scriptID == scriptID)
+        await server.stop()
+    }
+
+    @Test func aRejectedMoveStillRejectsEarlierLifecycleEvents() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, phase: "working"))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(newTerminal, at: 4, binding: "occupant", conversation: "other"))
+        await server.handleStatusForTesting(status(newTerminal, at: 3))
+        await server.handleStatusForTesting(status(oldTerminal, at: 2, running: false))
+        await server.handleStatusForTesting(status(nil, at: 2))
+        #expect(manager.sessions.first { $0.scriptID == original.scriptID }?.state == .working)
+
+        await server.handleStatusForTesting(status(newTerminal, at: 5))
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        #expect(manager.sessions.first?.terminalSessionID == newTerminal)
+        await server.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func aRejectedAddressIsNotAnAcceptedClaimOrAPaneBinding(replaceOriginal: Bool) async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.updateFocusedSession(terminalSessionID: "live-pane", focusTerminalType: .iterm2)
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(newTerminal, at: 1, binding: "occupant", conversation: "other",
+                                                   remoteHost: "other@host"))
+        await server.handleStatusForTesting(status(newTerminal, at: 3))
+        if replaceOriginal {
+            await server.handleStatusForTesting(status(oldTerminal, at: 2, binding: "replacement",
+                                                       conversation: "replacement", event: "SessionStart"))
+            #expect(manager.sessions.first { $0.id == original.id }?.agentSessionID == "replacement")
+        } else {
+            await server.handleStatusForTesting(status(oldTerminal, at: 4))
+            #expect(manager.sessions.first { $0.id == original.id }?.scriptID == original.scriptID)
+        }
+        #expect(manager.sessions.first { $0.id == original.id }?.liveHostPaneID == "live-pane")
+        await server.stop()
+    }
+
+    @Test func aNewBindingWithoutHostMetadataStillOwnsItsRemoteAddress() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status(oldTerminal, at: 5, binding: "replacement", phase: "working",
+                                                   remoteHost: nil))
+        await server.handleStatusForTesting(status(oldTerminal, at: 3, phase: "permission"))
+        let row = try #require(manager.sessions.first)
+        #expect(row.remoteHost == "niels@studio")
+        #expect(row.state == .working)
+        #expect(row.currentHookBinding?.id == "replacement")
+        await server.stop()
+    }
+
+    @Test func equalTimeHydrationCannotDisplaceALiveClaim() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, phase: "working"))
+        let original = try #require(manager.sessions.first)
+        let snapshot = try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(status(
+            oldTerminal, at: 0, binding: "snapshot"
+        ).utf8))
+        await server.hydrate([snapshot])
+        await server.handleStatusForTesting(status(oldTerminal, at: 1, binding: "snapshot", running: false))
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        #expect(manager.sessions.first?.state == .working)
+        #expect(manager.sessions.first?.currentHookBinding?.id == "studio-binding")
+        await server.stop()
+    }
+
+    @Test func ignoredPermissionMovesTheRowAndPreservesRemoteMetadata() async throws {
+        let restore = preserveDefaults(AppStorageKeys.codexIgnorePermissionEvents)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.codexIgnorePermissionEvents)
+        let manager = TestFixtures.isolatedSessionManager()
+        let notifications = NotificationRecorder()
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: TerminalBridgeRegistry(),
+                                notificationSink: { title, _ in notifications.record(title) })
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, phase: "working", agent: "codex"))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(newTerminal, at: 1, event: "PermissionRequest", phase: "permission",
+                                                   agent: "codex", remoteHost: nil, tmuxName: nil))
+        await server.terminalDidClose(oldTerminal, terminalType: .iterm2)
+        let moved = try #require(manager.sessions.first)
+        #expect(moved.scriptID == original.scriptID)
+        #expect(moved.state == .working)
+        #expect(moved.remoteHost == original.remoteHost)
+        #expect(moved.tmuxSessionName == "work")
+        #expect(moved.liveHostPaneID == newTerminal)
+        #expect(TerminalActivation.shouldRunLocalTmuxSelect(for: moved) == false)
+        #expect(notifications.titles.isEmpty)
+        await server.stop()
+    }
+
+    @Test func anITermAddressResemblingAnotherTerminalNamespaceStaysIndependent() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status("kitty:4", at: 0))
+        let iterm = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(
+            "4",
+            at: 1,
+            binding: "kitty",
+            conversation: "kitty",
+            terminalType: "kitty"
+        ))
+        #expect(Set(manager.sessions.map(\.id)) == ["iterm2:kitty:4:%0", "kitty:4:%0"])
+        await server.terminalDidClose("4", terminalType: .kitty)
+        #expect(manager.sessions.map(\.scriptID) == [iterm.scriptID])
+        await server.stop()
+    }
+
+    @Test func matchingNumericAddressesInDifferentTerminalsStayIndependent() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .kitty }
+        manager.isTerminalAppActive = true
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status("5", at: 0, terminalType: "kitty"))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(
+            "4",
+            at: 2,
+            binding: "other",
+            conversation: "other",
+            terminalType: "kitty"
+        ))
+        let occupant = try #require(manager.sessions.first { $0.agentSessionID == "other" })
+        manager.updateFocusedSession(terminalSessionID: "4", focusTerminalType: .kitty)
+        await server.handleStatusForTesting(status("4", at: 1, terminalType: "wezterm"))
+        #expect(Set(manager.sessions.map(\.scriptID)) == [original.scriptID, occupant.scriptID])
+        #expect(manager.focusedCommandSession?.scriptID == occupant.scriptID)
+        let moved = try #require(manager.sessions.first { $0.scriptID == original.scriptID })
+        #expect(moved.terminalType == .wezterm)
+        #expect(moved.terminalSessionID == "4")
+        await server.terminalDidClose("4", terminalType: .kitty)
+        #expect(manager.sessions.map(\.scriptID) == [original.scriptID])
+        await server.stop()
+    }
+
+    @Test func hidingAHostBoundRowSurvivesAddressNormalization() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let original = try #require(manager.sessions.first)
+        manager.setSessionHidden(sessionID: original.id, isHidden: true)
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(manager.listedSessions.isEmpty)
+        manager.updateFocusedSession(terminalSessionID: "elsewhere", focusTerminalType: .iterm2)
+        manager.updateFocusedSession(terminalSessionID: "new-pane", focusTerminalType: .iterm2)
+        #expect(manager.listedSessions.map(\.scriptID) == [original.scriptID])
+        await server.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func cycleUndoUsesTheLogicalRowsAfterAMove(movingOrigin: Bool) async throws {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.autoAdvanceOnBusy)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status("other-terminal", at: 1, binding: "other", conversation: "other"))
+        let origin = try #require(manager.sessions.first { $0.agentSessionID == "conversation" })
+        manager.testSetFocusedSessionID(origin.id)
+        let now = Date()
+        let target = try #require(manager.cycleForward(now: now))
+        #expect(target.agentSessionID == "other")
+        manager.revealCycledSessionInMonitor(target)
+        let reveal = try #require(manager.monitorReveal)
+        manager.updateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
+        if movingOrigin {
+            await server.handleStatusForTesting(status(newTerminal, at: 2, phase: "working"))
+            await server.handleStatusForTesting(status(
+                oldTerminal,
+                at: 3,
+                binding: "replacement",
+                conversation: "replacement"
+            ))
+        } else {
+            await server.handleStatusForTesting(status(newTerminal, at: 2, binding: "other", conversation: "other"))
+        }
+        #expect(manager.monitorReveal == reveal)
+        #expect(manager.session(for: reveal)?.scriptID == target.scriptID)
+        #expect(manager.cycleBackToForwardOrigin(now: now + 1)?.scriptID == origin.scriptID)
+        await server.stop()
+    }
+
+    @Test func relocatingAnUnfocusedRowDoesNotRepeatTheFocusReveal() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "other", conversation: "other"))
+        manager.updateFocusedSession(terminalSessionID: "other-terminal", focusTerminalType: .iterm2)
+        let reveal = try #require(manager.monitorReveal)
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(manager.monitorReveal == reveal)
+        #expect(manager.session(for: reveal)?.terminalSessionID == "other-terminal")
+        await server.stop()
+    }
+
+    @Test func displacingTheCycleOriginCannotRedirectUndoToItsNewOccupant() async throws {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.autoAdvanceOnBusy)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(newTerminal, at: 0, binding: "origin", conversation: "origin"))
+        await server.handleStatusForTesting(status("other-terminal", at: 0, binding: "target", conversation: "target"))
+        await server.handleStatusForTesting(status(oldTerminal, at: 0))
+        let origin = try #require(manager.sessions.first { $0.agentSessionID == "origin" })
+        manager.testSetFocusedSessionID(origin.id)
+        let now = Date()
+        #expect(manager.cycleForward(now: now)?.agentSessionID == "target")
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        #expect(manager.cycleBackToForwardOrigin(now: now + 1) == nil)
+        #expect(manager.sessions.first { $0.id == origin.id }?.agentSessionID == "conversation")
+        await server.stop()
+    }
+
+    @Test func pruningRetainsActiveAndRecentlyEndedBindings() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 3))
+        let active = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(status(nil, at: 3, binding: "oldest", running: false))
+        for index in 0 ..< 4096 {
+            let ended = try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(status(
+                nil, at: 3, binding: "ended-\(index)", running: false
+            ).utf8))
+            #expect(manager.recordHookObservation(ended, source: .live))
+        }
+        await server.handleStatusForTesting(status(newTerminal, at: 1))
+        await server.handleStatusForTesting(status("recent", at: 1, binding: "ended-4095"))
+        await server.handleStatusForTesting(status("oldest", at: 1, binding: "oldest"))
+        #expect(manager.sessions.first { $0.scriptID == active.scriptID }?.terminalSessionID == oldTerminal)
+        #expect(Set(manager.sessions.map(\.terminalSessionID)) == [oldTerminal, "oldest"])
+        await server.stop()
+    }
+
+    @Test func anEmptyBindingIDKeepsIndependentTerminalRows() async {
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = server(for: manager)
+        await server.handleStatusForTesting(status(oldTerminal, at: 0, binding: ""))
+        await server.handleStatusForTesting(status(newTerminal, at: 1, binding: ""))
+
+        #expect(Set(manager.sessions.map(\.id)) == ["\(oldTerminal):%0", "\(newTerminal):%0"])
+        await server.stop()
     }
 }
 

@@ -12,13 +12,19 @@ actor SessionActivatorMockBridge: TerminalBridge {
         case sessionNotFound
         case fails
         case suspends
+        case suspendsThenFails
+        case suspendsThenNotFound
+        case commandFailsWithLookup
     }
 
     private let behaviors: [String: Behavior]
     private var activationCalls: [String] = []
+    private var highlightCalls: [String] = []
     private var startedActivations: Set<String> = []
     private var startWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var activationContinuations: [String: CheckedContinuation<Void, Never>] = [:]
+    private let probeGate = AsyncStream<Void>.makeStream()
+    private(set) var probeStarted = false
 
     init(behaviors: [String: Behavior] = [:]) {
         self.behaviors = behaviors
@@ -39,7 +45,9 @@ actor SessionActivatorMockBridge: TerminalBridge {
             throw TerminalBridgeError.commandFailed("Session not found")
         case .fails:
             throw SessionActivatorMockError.failed
-        case .suspends:
+        case .commandFailsWithLookup:
+            throw TerminalBridgeError.commandFailed("Temporary command failure")
+        case .suspends, .suspendsThenFails, .suspendsThenNotFound:
             await withTaskCancellationHandler {
                 guard !Task.isCancelled else { return }
                 await withCheckedContinuation { continuation in
@@ -49,14 +57,29 @@ actor SessionActivatorMockBridge: TerminalBridge {
                 Task { await self.completeActivation(sessionID) }
             }
             try Task.checkCancellation()
+            if behaviors[sessionID] == .suspendsThenFails { throw SessionActivatorMockError.failed }
+            if behaviors[sessionID] ==
+                .suspendsThenNotFound { throw TerminalBridgeError.commandFailed("Session not found") }
         }
     }
 
-    func highlight(sessionID _: String, tabConfig _: HighlightConfig?, paneConfig _: HighlightConfig?) async throws {}
-
-    func getSessionInfo(sessionID _: String) async throws -> TerminalSessionInfo? {
-        nil
+    func highlight(sessionID: String, tabConfig _: HighlightConfig?, paneConfig _: HighlightConfig?) async throws {
+        highlightCalls.append(sessionID)
     }
+
+    func recordedHighlightCalls() -> [String] {
+        highlightCalls
+    }
+
+    func getSessionInfo(sessionID: String) async throws -> TerminalSessionInfo? {
+        guard behaviors[sessionID] == .commandFailsWithLookup else { return nil }
+        probeStarted = true
+        for await _ in probeGate.stream {}
+        return TerminalSessionInfo(id: sessionID, tabName: "Tab", windowName: "Window", tabIndex: 0,
+                                   paneIndex: 0, paneCount: 1, isActive: false)
+    }
+
+    func releaseProbe() { probeGate.continuation.finish() }
 
     func recordedActivationCalls() -> [String] {
         activationCalls

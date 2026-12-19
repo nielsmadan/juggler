@@ -158,6 +158,22 @@ struct SessionNotificationTargetTests {
         #expect(manager.lastNotificationTarget == target)
     }
 
+    @Test func notificationFocusHandoffResolvesTheMovedTerminalsBundle() async throws {
+        let (manager, notifications, _) = makeNotificationManager()
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: TerminalBridgeRegistry())
+        await server.handleStatusForTesting(TestFixtures.statusJSON(terminalSessionID: "row"))
+        let target = try #require(manager.makeNotificationTarget(sessionID: "row"))
+        let handoff = notifications.beginClickHandoff(
+            terminalBundleID: TerminalType.iterm2.bundleIdentifier,
+            target: target
+        )
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            observedAt: "2026-09-04T12:00:01Z", terminalSessionID: "4", terminalType: "wezterm"
+        ))
+        #expect(notifications.terminalBundleID(for: handoff) == TerminalType.wezterm.bundleIdentifier)
+        await server.stop()
+    }
+
     @Test func delayedFocusHandoffIsInvalidatedByHideEvenAfterClickCompletion() throws {
         let (manager, notifications, _) = makeNotificationManager()
         manager.testSetSessions([makeSession("row")])

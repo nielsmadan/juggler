@@ -75,6 +75,17 @@ struct SessionNamePersistenceTests {
         #expect(manager.sessions[0].customName == "Draft")
     }
 
+    @Test func anEditorOpenedBeforeTheIdentityArrivesCanSaveTheName() throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        receive(manager, conversation: "")
+        let captured = try #require(manager.sessions.first)
+        receive(manager)
+
+        #expect(manager.renameSession(for: captured, customName: "Draft"))
+        #expect(manager.nameStore.name(for: key) == "Draft")
+        #expect(manager.sessions.first?.customName == "Draft")
+    }
+
     @Test func nonPersistentIdentityKeepsTheNameOnTheRowOnly() {
         let manager = TestFixtures.isolatedSessionManager()
         receive(manager, conversation: "")

@@ -359,7 +359,7 @@ actor HookServer {
     }
 
     /// Exported logs are newline-joined, so an unescaped newline here forges log entries.
-    private func logSafe(_ value: String) -> String {
+    private nonisolated func logSafe(_ value: String) -> String {
         let stripped = String(value.unicodeScalars
             .map { CharacterSet.controlCharacters.contains($0) ? "?" : Character($0) })
         return stripped.count > maxLoggedFieldLength ? stripped.prefix(maxLoggedFieldLength) + "…" : stripped
@@ -386,11 +386,15 @@ actor HookServer {
     @MainActor
     private func removeDetachedTmuxRows(for status: HooklinesinkerStatus) -> Bool {
         guard let pane = status.tmux?.pane, !pane.isEmpty, !status.session.id.isEmpty else { return false }
-        let rowIDs = sessionManager.sessions
-            .filter {
-                $0.tmuxPane == pane && $0.agentSessionID == status.session.id && $0.agent == status.jugglerAgent
-            }
-            .map(\.id)
+        let binding = status.bindingIdentity
+        let rowIDs = if let current = sessionManager.session(forHookBinding: binding) {
+            [current.id]
+        } else {
+            sessionManager.sessions.filter {
+                $0.tmuxPane == pane && $0.agentSessionIdentity == status.agentSessionIdentity
+                    && $0.remoteHost.nonEmpty == status.remoteHost.nonEmpty && $0.canRemove(for: binding)
+            }.map(\.id)
+        }
         for rowID in rowIDs {
             logDebug(.hooks, "Removing \(rowID): its tmux session has no attached client")
             sessionManager.removeSession(sessionID: rowID)
@@ -453,91 +457,131 @@ actor HookServer {
 
     func handleStatus(_ status: HooklinesinkerStatus, source: StatusSource = .live) async {
         guard status.isFromSupportedAgent else { return await logUnsupportedAgent(status) }
-        let terminalSessionID = status.terminalSessionID
-
-        // No terminal session ID means no activation address: the row could never be
-        // activated or auto-removed.
-        guard !terminalSessionID.isEmpty else {
-            if status.tmux?.pane?.isEmpty == false {
-                recordHandledLive(status.bindingId)
-                cancelSessionReconciliations(bindingID: status.bindingId)
+        let ignoresPermission = shouldIgnoreCodexPermission(status)
+        let generation = workGeneration
+        let (resolved, update) = await applyStatus(
+            status, source: source, ignoresPermission: ignoresPermission, canReconcile: loadRunningSessions != nil,
+            reconciliations: sessionReconciliations.mapValues(\.anchor)
+        )
+        guard generation == workGeneration, !Task.isCancelled else { return }
+        switch update {
+        case .stale:
+            return
+        case .ended:
+            recordHandledLive(resolved.bindingId)
+            suppressedCodexPermissionBindings.remove(resolved.bindingId)
+            cancelSessionReconciliations(bindingID: resolved.bindingId)
+            return
+        case let .detached(removed):
+            if resolved.tmux?.pane?.isEmpty == false {
+                recordHandledLive(resolved.bindingId)
+                cancelSessionReconciliations(bindingID: resolved.bindingId)
             }
-            if await !removeDetachedTmuxRows(for: status) {
+            if !removed {
                 await warnOnceAboutEmptySessionID(
-                    agent: status.jugglerAgent, cwd: status.session.cwd, remoteHost: status.remoteHost
+                    agent: resolved.jugglerAgent, cwd: resolved.session.cwd, remoteHost: resolved.remoteHost
                 )
             }
             return
+        case .applied, .conflict, .rejected:
+            break
         }
+        finishRunningStatus(resolved, update: update, source: source, ignoresPermission: ignoresPermission)
+    }
 
-        let compositeID = status.compositeSessionID
-
-        guard status.running else {
-            // An end that arrives after the hydration snapshot was taken must also suppress the
-            // replay, or the stored record would resurrect a session that just went away.
-            recordHandledLive(status.bindingId)
-            suppressedCodexPermissionBindings.remove(status.bindingId)
-            cancelSessionReconciliations(bindingID: status.bindingId)
-            await removeSessionIfCurrent(
-                compositeID: compositeID,
-                incoming: AgentSessionIdentity(agent: status.jugglerAgent, agentSessionID: status.session.id),
-                event: status.event,
-                reconciliation: sessionReconciliations[compositeID]?.anchor
-            )
-            return
+    private func finishRunningStatus(_ resolved: HooklinesinkerStatus, update: StatusUpdate,
+                                     source: StatusSource, ignoresPermission: Bool) {
+        if source == .live {
+            cancelSessionReconciliations(bindingID: resolved.bindingId, keepingPane: resolved.rowID)
         }
-
-        if await ignoreCodexPermissionIfNeeded(status) { return }
-
-        guard let state = status.phase.sessionState else {
-            let event = logSafe(status.event)
-            let agent = logSafe(status.jugglerAgent)
-            await MainActor.run {
-                logDebug(.hooks, "Ignoring \(event) with unknown phase from \(agent)")
+        if ignoresPermission {
+            suppressedCodexPermissionBindings.insert(resolved.bindingId)
+            if case .applied = update {
+                recordHandledLive(resolved.bindingId)
+                cancelSessionReconciliations(bindingID: resolved.bindingId)
+                scheduleTerminalRefresh(for: resolved)
+            } else if let pending = sessionReconciliations[resolved.rowID],
+                      pending.status.bindingIdentity == resolved.bindingIdentity {
+                sessionReconciliations[resolved.rowID]?.suppressedPermission = resolved
             }
             return
         }
-
-        recordHandledLive(status.bindingId)
-
-        let generation = workGeneration
-        let update = await applyStatusOrFindConflict(status, state: state, source: source,
-                                                     canReconcile: loadRunningSessions != nil)
-        guard generation == workGeneration, !Task.isCancelled else { return }
+        if resolved.agent == "codex", resolved.phase != .permission {
+            suppressedCodexPermissionBindings.remove(resolved.bindingId)
+        }
+        guard resolved.phase.sessionState != nil else { return }
+        recordHandledLive(resolved.bindingId)
         switch update {
         case .applied:
-            scheduleTerminalRefresh(for: status)
+            if source == .live { cancelSessionReconciliations(bindingID: resolved.bindingId) }
+            scheduleTerminalRefresh(for: resolved)
         case let .conflict(anchor):
-            scheduleSessionReconciliation(for: status, anchor: anchor)
-        case .rejected:
+            scheduleSessionReconciliation(for: resolved, anchor: anchor)
+        case .rejected, .stale, .ended, .detached:
             break
         }
     }
 
     @MainActor
-    private func applyStatusOrFindConflict(
-        _ status: HooklinesinkerStatus, state: SessionState, source: StatusSource, canReconcile: Bool
-    ) -> StatusUpdate {
+    private func applyStatus(
+        _ incoming: HooklinesinkerStatus, source: StatusSource, ignoresPermission: Bool, canReconcile: Bool,
+        reconciliations: [String: SessionReconciliationAnchor]
+    ) -> (HooklinesinkerStatus, StatusUpdate) {
+        var status = sessionManager.resolveHookHost(incoming)
+        guard sessionManager.recordHookObservation(status, source: source) else { return (status, .stale) }
+        guard status.running else {
+            removeEndedStatus(status, reconciliations: reconciliations)
+            return (status, .ended)
+        }
+        guard !status.terminalSessionID.isEmpty else {
+            return (status, .detached(removeDetachedTmuxRows(for: status)))
+        }
+        let previous = sessionManager.session(forHookBinding: status.bindingIdentity)
+        if ignoresPermission {
+            logDebug(.hooks, "Ignoring Codex permission event by user preference")
+            guard sessionManager.applySuppressedHookStatus(status, source: source) else { return (status, .rejected) }
+            releaseRelocatedAnchor(previous: previous, status: status, reconciliations: reconciliations)
+            return (status, .applied)
+        }
+        guard let state = status.phase.sessionState else {
+            let event = logSafe(status.event)
+            let agent = logSafe(status.jugglerAgent)
+            logDebug(.hooks, "Ignoring \(event) with unknown phase from \(agent)")
+            return (status, .rejected)
+        }
         logDebug(.hooks, "Status received: \(status.event) from \(status.jugglerAgent) "
             + "(\(status.resolvedTerminalType.displayName))")
-        if applyRunningStatus(status, state: state, source: source) { return .applied }
-        let identity = AgentSessionIdentity(agent: status.jugglerAgent, agentSessionID: status.session.id)
+        if applyRunningStatus(status, state: state, source: source) {
+            status.remoteHost = sessionManager.sessions.first { $0.id == status.rowID }?.remoteHost
+            releaseRelocatedAnchor(previous: previous, status: status, reconciliations: reconciliations)
+            return (status, .applied)
+        }
+        let identity = status.agentSessionIdentity
         guard canReconcile, source == .live, identity.isPersistent, !status.bindingId.isEmpty,
               status.remoteHost.nonEmpty == nil,
-              let current = sessionManager.sessions.first(where: { $0.id == status.compositeSessionID }),
-              current.terminalType == status.resolvedTerminalType, current.remoteHost.nonEmpty == nil,
-              !current.bindingTurnObservations.isEmpty
-        else { return .rejected }
-        return .conflict(SessionReconciliationAnchor(
+              let current = sessionManager.sessions.first(where: { $0.id == status.rowID }),
+              current.remoteHost.nonEmpty == nil, !current.bindingTurnObservations.isEmpty
+        else { return (status, .rejected) }
+        return (status, .conflict(SessionReconciliationAnchor(
             row: current,
             resetGeneration: sessionManager.sessionResetGeneration
-        ))
+        )))
+    }
+
+    @MainActor
+    private func releaseRelocatedAnchor(previous: Session?, status: HooklinesinkerStatus,
+                                        reconciliations: [String: SessionReconciliationAnchor]) {
+        if let previous, previous.id != status.rowID {
+            reconciliations[previous.id]?.rowDidEnd(previous)
+        }
     }
 
     @MainActor
     private func applyRunningStatus(_ status: HooklinesinkerStatus, state: SessionState, source: StatusSource) -> Bool {
-        let compositeID = status.compositeSessionID
-        let before = sessionManager.sessions.first(where: { $0.id == compositeID })?.state
+        let compositeID = status.rowID
+        let bound = sessionManager.session(forHookBinding: status.bindingIdentity)
+        let before = (bound ?? sessionManager.sessions.first(where: { $0.id == compositeID }))?.state
+        guard sessionManager.prepareHookAddress(status, source: source) else { return false }
         let accepted = sessionManager.addOrUpdateSession(
             agentSessionID: status.session.id,
             terminalSessionID: status.terminalSessionID,
@@ -554,7 +598,8 @@ actor HookServer {
             remoteHost: status.remoteHost,
             bindingID: status.bindingId,
             source: source,
-            detailsChange: status.session.id.isEmpty ? nil : .replace(status.sessionDetails)
+            detailsChange: status.session.id.isEmpty ? nil : .replace(status.sessionDetails),
+            hookStatus: status
         )
         if accepted, source == .live {
             let after = sessionManager.sessions.first(where: { $0.id == compositeID })?.state
@@ -576,12 +621,13 @@ actor HookServer {
 
     private func scheduleSessionReconciliation(for status: HooklinesinkerStatus, anchor: SessionReconciliationAnchor) {
         guard let loadRunningSessions else { return }
-        let pane = status.compositeSessionID
+        let pane = status.rowID
         if let pending = sessionReconciliations[pane] {
             if pending.status.bindingId == status.bindingId, pending.anchor.rowUpdateToken == anchor.rowUpdateToken {
                 if Self.isAtLeastAsRecent(status, as: pending.status) {
                     sessionReconciliations[pane]?.status = status
                     sessionReconciliations[pane]?.receivedNewerStatus = true
+                    sessionReconciliations[pane]?.suppressedPermission = nil
                 }
                 return
             }
@@ -596,8 +642,9 @@ actor HookServer {
         )
     }
 
-    private func cancelSessionReconciliations(bindingID: String) {
-        let panes = sessionReconciliations.filter { $0.value.status.bindingId == bindingID }.keys
+    private func cancelSessionReconciliations(bindingID: String, keepingPane: String? = nil) {
+        let panes = sessionReconciliations.filter { $0.value.status.bindingId == bindingID && $0.key != keepingPane }
+            .keys
         for pane in panes {
             sessionReconciliations.removeValue(forKey: pane)?.task.cancel()
         }
@@ -641,7 +688,7 @@ actor HookServer {
         guard snapshot.listsEveryLedgerRecord else { return nil }
         let contenders = snapshot.statuses.filter {
             $0.running && $0.resolvedTerminalType == candidate.resolvedTerminalType
-                && $0.compositeSessionID == candidate.compositeSessionID
+                && $0.rowID == candidate.rowID
         }
         guard contenders.count == 1, let live = contenders.first, live.remoteHost.nonEmpty == nil,
               live.bindingId == candidate.bindingId, live.agent == candidate.agent,
@@ -661,10 +708,17 @@ actor HookServer {
     @MainActor
     private func applyReconciledStatus(_ status: HooklinesinkerStatus, state: SessionState,
                                        pending: PendingSessionReconciliation) -> Bool {
-        let row = sessionManager.sessions.first { $0.id == status.compositeSessionID }
+        let row = sessionManager.sessions.first { $0.id == status.rowID }
+        let observed = if let suppressed = pending.suppressedPermission,
+                          Self.isAtLeastAsRecent(suppressed, as: status) {
+            suppressed
+        } else {
+            status
+        }
         guard !Task.isCancelled, !pending.task.isCancelled,
               pending.anchor.matches(row, resetGeneration: sessionManager.sessionResetGeneration),
-              !sessionManager.isHiddenFromHydration(status)
+              !sessionManager.isHiddenFromHydration(status),
+              sessionManager.recordHookObservation(observed, source: .reconciliation)
         else { return false }
         return applyRunningStatus(status, state: state, source: .reconciliation)
     }
@@ -689,20 +743,6 @@ actor HookServer {
         }
     }
 
-    private func ignoreCodexPermissionIfNeeded(_ status: HooklinesinkerStatus) async -> Bool {
-        guard status.agent == "codex" else { return false }
-        guard status.phase == .permission else {
-            suppressedCodexPermissionBindings.remove(status.bindingId)
-            return false
-        }
-        guard shouldIgnoreCodexPermission(status) else { return false }
-        suppressedCodexPermissionBindings.insert(status.bindingId)
-        await MainActor.run {
-            logDebug(.hooks, "Ignoring Codex permission event by user preference")
-        }
-        return true
-    }
-
     private func shouldIgnoreCodexPermission(_ status: HooklinesinkerStatus) -> Bool {
         guard status.agent == "codex", status.phase == .permission, codexIgnorePermissionEvents else { return false }
         return status.event.split(separator: ":").last == "PermissionRequest"
@@ -719,7 +759,6 @@ actor HookServer {
         let tmuxPane = payload.tmux?.pane
         let tmuxSessionName = payload.tmux?.sessionName
         let remoteHost = payload.remoteHost
-        let compositeID = tmuxPane.map { "\(terminalSessionID):\($0)" } ?? terminalSessionID
 
         guard !terminalSessionID.isEmpty else {
             await warnOnceAboutEmptySessionID(agent: payload.agent, cwd: cwd, remoteHost: remoteHost)
@@ -733,6 +772,8 @@ actor HookServer {
             .iterm2
         }
 
+        let compositeID = Session.rowID(terminalSessionID: terminalSessionID, tmuxPane: tmuxPane,
+                                        terminalType: terminalType)
         await MainActor.run {
             logDebug(.hooks, "Hook received: \(payload.event) from \(payload.agent) (\(terminalType.displayName))")
         }
@@ -895,30 +936,48 @@ actor HookServer {
         }
     }
 
-    /// A Codex thread abandoned via `/new` keeps firing its own SessionEnd at idle-unload, long
-    /// after a newer thread took over the pane. Sessions are keyed by pane, so removing
-    /// unconditionally would delete the live row. Agent namespaces must match; when the event has
-    /// a session id, it must match too. Same-agent events without an id retain their legacy behavior.
+    @MainActor
+    private func removeEndedStatus(_ status: HooklinesinkerStatus,
+                                   reconciliations: [String: SessionReconciliationAnchor]) {
+        let bound = sessionManager.session(forHookBinding: status.bindingIdentity)
+        if bound == nil, status.terminalSessionID.isEmpty {
+            _ = removeDetachedTmuxRows(for: status)
+            return
+        }
+        let currentID = bound?.id ?? status.rowID
+        removeSessionIfCurrent(
+            compositeID: status.rowID,
+            incoming: status.agentSessionIdentity,
+            event: status.event,
+            binding: status.bindingIdentity,
+            reconciliation: reconciliations[currentID]
+        )
+    }
+
+    /// Codex can idle-unload a thread after `/new` has replaced it in the pane.
     @MainActor
     private func removeSessionIfCurrent(
         compositeID: String,
         incoming: AgentSessionIdentity,
         event: String,
+        binding: HookBindingIdentity? = nil,
         reconciliation: SessionReconciliationAnchor? = nil
     ) {
-        let current = sessionManager.sessions.first { $0.id == compositeID }
-        if let currentIdentity = current?.agentSessionIdentity,
-           currentIdentity.agent != incoming.agent
-           || (!incoming.agentSessionID.isEmpty && currentIdentity.agentSessionID != incoming.agentSessionID) {
+        let current = sessionManager.session(forHookBinding: binding)
+            ?? sessionManager.sessions.first { $0.id == compositeID }
+        if let current,
+           current.agent != incoming.agent
+           || (!incoming.agentSessionID.isEmpty && current.agentSessionID != incoming.agentSessionID)
+           || !current.canRemove(for: binding) {
             logDebug(
                 .hooks,
                 "Ignoring \(event) from stale session \(incoming.agentSessionID) "
-                    + "(pane holds \(currentIdentity.agentSessionID))"
+                    + "(pane holds \(current.agentSessionID))"
             )
             return
         }
         if let current { reconciliation?.rowDidEnd(current) }
-        sessionManager.removeSession(sessionID: compositeID)
+        sessionManager.removeSession(sessionID: current?.id ?? compositeID)
     }
 
     @MainActor
@@ -969,6 +1028,7 @@ actor HookServer {
                     logDebug(.hooks, "Got terminal info for \(terminalSessionID): tab=\(info.tabName)")
                     self.sessionManager.updateSessionTerminalInfo(
                         terminalSessionID: terminalSessionID,
+                        terminalType: terminalType,
                         tabName: info.tabName,
                         windowName: info.windowName,
                         paneIndex: info.paneIndex,
@@ -1025,7 +1085,7 @@ actor HookServer {
         for pane in panes {
             sessionReconciliations.removeValue(forKey: pane)?.task.cancel()
         }
-        await sessionManager.removeSessionsByTerminalID(terminalSessionID)
+        await sessionManager.removeSessionsByTerminalID(terminalSessionID, terminalType: terminalType)
     }
 }
 
@@ -1082,6 +1142,9 @@ private struct TerminalRefreshRequest: Sendable {
 }
 
 private enum StatusUpdate: Sendable {
+    case stale
+    case ended
+    case detached(Bool)
     case applied
     case rejected
     case conflict(SessionReconciliationAnchor)
@@ -1091,6 +1154,7 @@ private struct PendingSessionReconciliation: Sendable {
     let id: UUID
     var status: HooklinesinkerStatus
     var receivedNewerStatus = false
+    var suppressedPermission: HooklinesinkerStatus?
     let anchor: SessionReconciliationAnchor
     let task: Task<Void, Never>
 }

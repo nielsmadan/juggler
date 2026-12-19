@@ -114,7 +114,7 @@ struct DefaultCyclingEngine: CyclingEngine {
 
     // `focusedID` is already normalized by the caller.
     private func findSessionIndex(in sessions: [Session], matching focusedID: String) -> Int? {
-        sessions.firstIndex(where: { $0.id == focusedID || $0.terminalSessionID == focusedID })
+        sessions.firstIndex(where: { $0.id == focusedID || $0.terminalFocusID == focusedID })
     }
 
     private func findTargetIndexForward(

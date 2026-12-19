@@ -31,7 +31,8 @@ launch.
 
 ## Unified API
 
-All hooks use a single endpoint with a unified payload format:
+All hooks use a single endpoint. Hooklinesinker sends [protocol 1 status records](hooks.md#payload-contract).
+Antigravity sends a legacy unified hook payload.
 
 ### Endpoint
 
@@ -39,7 +40,7 @@ All hooks use a single endpoint with a unified payload format:
 POST /hook
 ```
 
-### Request Body
+### Legacy Request Body
 
 ```json
 {
@@ -73,11 +74,14 @@ Or on error:
 ```
 
 Valid requests are acknowledged immediately after decoding. Session updates and notifications then run on a bounded
-ordered queue, while terminal addressing and metadata lookups run in coalesced tasks keyed by terminal session. Slow
+ordered queue, while terminal addressing and metadata lookups run in coalesced tasks keyed by terminal type and raw terminal ID. Slow
 terminal I/O cannot hold up an agent hook or delay later state changes. The queue retains at most 256 actions and drops
-the oldest pending action if saturated; normal bursts reach `SessionManager` in enqueue order.
+the oldest pending action if saturated. Protocol 1 statuses additionally pass the
+[binding freshness and relocation checks](hooks.md#live-binding-relocation-and-ordering) in `SessionManager`.
 
-An event whose `terminal.sessionId` is empty has no activation address and is dropped without creating a session.
+A running event whose `terminal.sessionId` is empty has no activation address and is dropped without creating a session.
+Protocol 1 end and detach events can remove a tracked binding without an activation address. Malformed,
+unsupported and oversized protocol statuses are rejected before queue admission.
 Headless runs (cron jobs, `claude -p`, agent-spawned one-shots) hit this on every event, so the warning is emitted
 once per `agent`+`cwd` source per app run and includes `remote=` to distinguish an ssh session Juggler could not map
 to a pane from a job with no terminal at all.

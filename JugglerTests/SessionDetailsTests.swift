@@ -228,7 +228,8 @@ struct TurnCountingTests {
         await server.handleStatusForTesting(detailStatus(phase: "idle"))
         let working = try JSONDecoder().decode(
             HooklinesinkerStatus.self,
-            from: Data(detailStatus(bindingId: "b-2", event: "UserPromptSubmit", phase: "working").utf8)
+            from: Data(detailStatus(bindingId: "b-2", event: "UserPromptSubmit", phase: "working",
+                                    observedAt: "2026-09-04T12:00:01Z").utf8)
         )
         await server.hydrate([working])
         #expect(manager.sessions[0].state == .working)

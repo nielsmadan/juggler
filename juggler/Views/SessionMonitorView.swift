@@ -368,8 +368,8 @@ struct SessionMonitorView: View {
         guard sessionManager.activationTarget == nil else { return }
         if sessionManager.isFocusFromCycle {
             guard let reveal = sessionManager.monitorReveal, reveal.source == .cycle,
-                  reveal.sessionID == sessionManager.focusedSessionID,
-                  let session = sessionManager.session(for: reveal) else { return }
+                  let session = sessionManager.session(for: reveal),
+                  session.id == sessionManager.focusedSessionID else { return }
             controller.setSelection(toSessionID: session.id, syncColor: false, sessionManager: sessionManager)
         } else {
             controller.syncMonitorFocus(sessionManager: sessionManager)

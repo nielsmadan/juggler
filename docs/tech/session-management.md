@@ -31,10 +31,10 @@ The SessionManager is the central state manager for tracking agent sessions (Cla
 ```swift
 struct Session: Identifiable, Codable, Equatable {
     private(set) var agentSessionID: String      // Agent session ID; refreshed when a new thread takes the pane
-    let terminalSessionID: String    // e.g., "w0t0p0:UUID"
+    private(set) var terminalSessionID: String // e.g., "w0t0p0:UUID"
     var tmuxPane: String?            // e.g., "%1", nil if not inside tmux
-    var id: String { ... }           // Computed: "\(terminalSessionID):\(tmuxPane)" or terminalSessionID
-    let terminalType: TerminalType   // .iterm2, .kitty, .wezterm
+    var id: String { ... }           // Terminal-qualified row address, including tmux pane if present
+    private(set) var terminalType: TerminalType
     private(set) var agent: String   // Agent namespace
     var projectPath: String          // Working directory
     var terminalTabName: String?     // Tab name from terminal
@@ -56,6 +56,13 @@ struct Session: Identifiable, Codable, Equatable {
 }
 ```
 
+A known hooklinesinker binding can report a different terminal location during the same agent conversation.
+`SessionManager` re-keys the existing row and retains its opaque `scriptID`, while refreshing its terminal
+metadata and address. iTerm2 normally retains the terminal's existing composite key, and other terminals add their
+terminal type so numeric pane IDs can coexist. Terminal bridges and scripting responses use raw terminal IDs. The current binding controls relocation and removal. Historical binding IDs support
+dismissal, and per-conversation binding turn observations support backburner wake evidence.
+See [live binding relocation and ordering](hooks.md#live-binding-relocation-and-ordering).
+
 ## Session Notes
 
 Notes are durable per agent conversation, not per terminal row. `SessionNoteStore` keys each note by the pair
@@ -63,11 +70,13 @@ Notes are durable per agent conversation, not per terminal row. `SessionNoteStor
 All live rows for that pair stay synchronized. When a different `agentSessionID` takes over an existing pane, the row
 loads that conversation's own stored note (or no note) instead of inheriting the previous conversation's note.
 Custom names follow the same rules, stored by `SessionNameStore` under the same key and applied to every row of
-the conversation.
+the conversation. The rename sheet and note editor apply edits to the originally selected conversation, including when its
+row moves or is removed. An editor opened before the agent identifies a conversation follows that row through
+its first identity assignment and subsequent relocation.
 
 Agent-specific start and prompt events establish conversation ownership. A later hook can also establish ownership
 when [ledger reconciliation](hooks.md#recovering-a-missed-conversation-start) confirms the handoff. Removal events
-compare the agent namespace and, when supplied, the agent session ID before deleting the row.
+compare the agent namespace and, when supplied, the agent session ID and current hook binding before deleting the row.
 
 The store decodes the complete `UserDefaults` collection once at initialization and serves subsequent reads from an
 in-memory dictionary. Each note change or clear synchronously rewrites the complete collection, sorted by agent and
@@ -284,9 +293,11 @@ bindings: add a `ShortcutMigration` to `ShortcutCenter.migrations` (`editNote` b
 
 ## Activation and Notifications
 
-Every activation surface delegates to serialized `SessionActivator`. It validates the live row and conversation
-when dequeued and again immediately before the terminal bridge call. Explicit row click/Return activation can
-target a listed hidden row; cycle and automatic policies require `isCycleEligible`. `activateFirstAvailable`
+Every activation surface delegates to serialized `SessionActivator`. It validates the live row UUID and conversation
+when dequeued and again immediately before the terminal bridge call, resolving the row's current location.
+After terminal operations suspend, activation revalidates the target address and activation lifetime before
+continuing or reporting success. Explicit row click/Return activation can target a listed hidden row.
+Cycle and automatic policies require `isCycleEligible`. `activateFirstAvailable`
 skips terminal targets confirmed gone until a live candidate activates or none remain. Global Backburner and
 Send to Back no-op for a focused hidden row.
 
@@ -297,17 +308,22 @@ conversation identity and a unique occurrence, so revisiting the same row can re
 checks that the row is still listed before scrolling, coalesces requests one frame out, and waits for a row
 moving down between sections to reach its destination. In Fair and Prio, it also follows a changed head
 from the top of the viewport when no scroll is active. A row reveal supersedes a pending top correction.
+The session list retains selection by row UUID independently of the rendered order when a binding moves.
+Cycle history and pending monitor reveals follow that UUID. A relocated row keeps the same reveal occurrence,
+so a completed scroll does not run again when the row moves. New live focus resolving to a relocated row can
+request a reveal.
 
 Auto Next/Auto Restart requests capture the source conversation, row generation and focus-context generation;
 the destination also carries its generation to the final bridge check. Hide, identity replacement, source state
 or focus changes permanently invalidate stale requests, even if the row is later unhidden or returns to its old
 state. After a bridge completes, an automatic request may update focus only while it still owns the activation
-lifetime, focus context and same live target generation. Reset, removal, replacement and newer focus decisions win.
+lifetime, focus context and same live target generation. Reset, removal, replacement, relocation and newer focus decisions win.
 
-Notification targets contain live row ID, stable conversation identity when available, an invalidatable token
-and a monotonic sequence. Hook dispatch (including injected senders), default sending, delivery completion,
+Notification targets contain stable conversation identity when available, an invalidatable row token and a
+monotonic sequence. Hook dispatch (including injected senders), default sending, delivery completion,
 Last Notification recording, banner clicks, terminal-focus handoff and the Last Notification shortcut revalidate
-the target. Completion order cannot replace a newer delivered target with an older one. Hidden rows never send
+the target using the token and conversation, allowing activation to follow a relocated row. Completion order
+cannot replace a newer delivered target with an older one. Hidden rows never send
 or resolve notification targets. Hide rotates the token and clears its Last Notification reference; Unhide does
 not revive a pre-hide banner. Identity replacement rotates validity as well. A rejected old banner cannot
 activate its terminal; macOS can still foreground the posting app as described in the
@@ -376,8 +392,8 @@ belongs to Remove, not durable conversation Hide. Successful reset clears both s
 while preserving notes and committed busy time; failure clears no local state.
 See [hooks](hooks.md#hydration-at-launch) and [Reset Sessions](hooks.md#reset-sessions).
 
-1. iTerm2 daemon and Kitty watcher push `session_terminated` events when tabs close, routed through `SessionManager.removeSessionsByTerminalID`.
-2. Activation that fails because the session is gone (`TerminalActivation.activate` detecting a missing session) calls `removeSession` and throws `.sessionNotFound`. `SessionActivator.activateFirstAvailable` maps that to an unavailable target and asks its candidate provider for the next session until a live session activates or none remain. This backstops Kitty in particular: its watcher delivers `session_terminated` over fire-and-forget HTTP with no retry, so a dropped event would otherwise leak the session until the next activation attempt prunes it.
+1. iTerm2 daemon and Kitty watcher push `session_terminated` events when tabs close, routed through `SessionManager.removeSessionsByTerminalID` with the reporting terminal type.
+2. Activation that fails because the session is gone (`TerminalActivation.activate` detecting a missing session) throws `.sessionNotFound` and removes the row if its UUID, address and hook update token still match the attempted activation. `SessionActivator.activateFirstAvailable` maps that to an unavailable target and asks its candidate provider for the next session until a live session activates or none remain. This backstops Kitty in particular: its watcher delivers `session_terminated` over fire-and-forget HTTP with no retry, so a dropped event would otherwise leak the session until the next activation attempt prunes it.
 
 ---
 

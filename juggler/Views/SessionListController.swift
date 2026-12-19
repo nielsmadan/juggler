@@ -26,13 +26,29 @@ final class SessionListController {
         }
     }
 
-    /// The selected session, tracked by id so selection follows the session
-    /// across reorders and matches the rendered (visible) row order rather than
-    /// the raw `sessions` array index.
-    var selectedSessionID: String?
+    /// Selection uses the rendered row address and follows its UUID across moves.
+    var selectedSessionID: String? {
+        didSet {
+            if selectedSessionID != oldValue { selectedScriptID = nil }
+        }
+    }
+
+    private var selectedScriptID: UUID?
     var sessionToRename: Session?
     var sessionToEditNote: Session?
-    private var renderedSessionIDs: [String] = []
+    private struct RenderedRow {
+        let id: String
+        let scriptID: UUID
+
+        init(_ session: Session) {
+            id = session.id
+            scriptID = session.scriptID
+        }
+    }
+
+    private var renderedRows: [RenderedRow] = []
+
+    private var renderedSessionIDs: [String] { renderedRows.map(\.id) }
 
     /// The window hosting this controller's view. Set by `WindowAccessor`; used
     /// by the view to gate session-list shortcut activation on key-window state.
@@ -65,13 +81,13 @@ final class SessionListController {
             )
             return
         }
-        renderedSessionIDs = ids
+        renderedRows = visible.map(RenderedRow.init)
         let newID: String = if let currentID = selectedSessionID, let idx = ids.firstIndex(of: currentID) {
             ids[(idx + delta + ids.count) % ids.count]
         } else {
             delta > 0 ? ids[0] : ids[ids.count - 1]
         }
-        selectedSessionID = newID
+        rememberSelection(visible.first { $0.id == newID })
         SessionManager.shared.advanceColorIndex(by: delta > 0 ? 1 : -1)
         logDebug(
             .navigation,
@@ -86,17 +102,22 @@ final class SessionListController {
         clearsColorWhenEmpty: Bool = true
     ) {
         let previousID = selectedSessionID
-        let renderedIDs = (renderedSessions ?? sessions).map(\.id)
+        let rendered = renderedSessions ?? sessions
+        let renderedIDs = rendered.map(\.id)
+        let selectedUUID = selectedScriptID ?? renderedRows.first { $0.id == previousID }?.scriptID
         if sessions.isEmpty {
-            selectedSessionID = nil
+            rememberSelection(nil)
             if clearsColorWhenEmpty { SessionManager.shared.clearColorIndex() }
-        } else if let id = selectedSessionID, sessions.contains(where: { $0.id == id }) {
-            // Selected session still present — nothing to do.
+        } else if let selectedUUID, let current = sessions.first(where: { $0.scriptID == selectedUUID }) {
+            rememberSelection(current)
+        } else if let current = sessions.first(where: { $0.id == previousID }) {
+            rememberSelection(current)
         } else {
-            selectedSessionID = replacementSelection(in: renderedIDs) ?? sessions.first?.id
+            let replacementID = replacementSelection(in: renderedIDs) ?? sessions.first?.id
+            rememberSelection(sessions.first { $0.id == replacementID })
         }
         if selectedSessionID == nil || renderedIDs.contains(where: { $0 == selectedSessionID }) {
-            renderedSessionIDs = renderedIDs
+            renderedRows = rendered.map(RenderedRow.init)
         }
         if previousID != selectedSessionID {
             logDebug(.navigation, "syncSelection: \(previousID ?? "nil") → \(selectedSessionID ?? "nil")")
@@ -124,13 +145,13 @@ final class SessionListController {
 
     func selectListedSession(matching id: String?, in sessions: [Session], syncColor: Bool = true) {
         guard let session = Self.listedSession(matching: id, in: sessions) else { return }
-        setSelection(toSessionID: session.id, syncColor: syncColor)
+        setSelection(to: session, syncColor: syncColor)
     }
 
     private static func listedSession(matching id: String?, in sessions: [Session]) -> Session? {
         guard let id else { return nil }
         return sessions.first(where: { $0.id == id })
-            ?? sessions.first(where: { $0.terminalSessionID == id || $0.terminalSessionID.hasSuffix(":\(id)") })
+            ?? sessions.first(where: { $0.matchesTerminalFocus(id) })
     }
 
     private static func resolvedListedFocus(sessionManager: SessionManager, in listed: [Session]) -> Session? {
@@ -149,7 +170,7 @@ final class SessionListController {
             in: sessionManager.listedSessions
         )
         else { return }
-        setSelection(toSessionID: focused.id, sessionManager: sessionManager)
+        setSelection(to: focused, sessionManager: sessionManager)
     }
 
     func syncPopoverSelection(sessionManager: SessionManager) {
@@ -157,7 +178,7 @@ final class SessionListController {
         syncSelection(sessions: listed, clearsColorWhenEmpty: false)
         let target = Self.resolvedListedFocus(sessionManager: sessionManager, in: listed)
             ?? Self.listedSession(matching: sessionManager.currentReferenceSessionID, in: listed)
-        if let target { setSelection(toSessionID: target.id, syncColor: false) }
+        if let target { setSelection(to: target, syncColor: false, sessionManager: sessionManager) }
     }
 
     func syncCurrentSelection(from previous: SelectionSource, to current: SelectionSource, sessions: [Session]) {
@@ -169,7 +190,13 @@ final class SessionListController {
     }
 
     func selectedSession(in sessions: [Session]) -> Session? {
-        sessions.first { $0.id == selectedSessionID }
+        if let selectedScriptID { return sessions.first { $0.scriptID == selectedScriptID } }
+        return sessions.first { $0.id == selectedSessionID }
+    }
+
+    private func rememberSelection(_ session: Session?) {
+        selectedSessionID = session?.id
+        selectedScriptID = session?.scriptID
     }
 
     func toggleHidden(sessionID: String, sessionManager: SessionManager) {
@@ -199,6 +226,20 @@ final class SessionListController {
     /// `activeColorIndex` — used on popover open so a passive open doesn't retint
     /// the main monitor / beacon / terminal-tab highlight.
     func setSelection(toSessionID id: String, syncColor: Bool = true, sessionManager: SessionManager = .shared) {
+        updateSelection(id: id, scriptID: sessionManager.sessions.first { $0.id == id }?.scriptID,
+                        syncColor: syncColor, sessionManager: sessionManager)
+    }
+
+    private func setSelection(to session: Session, syncColor: Bool = true, sessionManager: SessionManager = .shared) {
+        updateSelection(
+            id: session.id,
+            scriptID: session.scriptID,
+            syncColor: syncColor,
+            sessionManager: sessionManager
+        )
+    }
+
+    private func updateSelection(id: String, scriptID: UUID?, syncColor: Bool, sessionManager: SessionManager) {
         let previousID = selectedSessionID
         let activationInFlight = sessionManager.activationTarget != nil
         var resetColor = false
@@ -207,6 +248,7 @@ final class SessionListController {
             resetColor = true
         }
         selectedSessionID = id
+        selectedScriptID = scriptID
         logDebug(
             .navigation,
             "setSelection(toSessionID: \(id)): \(previousID ?? "nil") → \(id) "
@@ -218,19 +260,19 @@ final class SessionListController {
     // MARK: - Actions
 
     func backburnerSelected(sessionManager: SessionManager) {
-        guard let id = selectedSessionID else { return }
-        sessionManager.backburnerSession(terminalSessionID: id)
+        guard let session = selectedSession(in: sessionManager.sessions) else { return }
+        sessionManager.backburnerSession(terminalSessionID: session.id)
     }
 
     func sendToBackSelected(sessionManager: SessionManager) {
-        guard let id = selectedSessionID,
-              let next = sessionManager.sendToBackOfQueue(sessionID: id) else { return }
-        selectedSessionID = next.id
+        guard let session = selectedSession(in: sessionManager.sessions),
+              let next = sessionManager.sendToBackOfQueue(sessionID: session.id) else { return }
+        rememberSelection(next)
     }
 
     func reactivateSelected(sessionManager: SessionManager) {
-        guard let id = selectedSessionID else { return }
-        sessionManager.reactivateSession(terminalSessionID: id)
+        guard let session = selectedSession(in: sessionManager.sessions) else { return }
+        sessionManager.reactivateSession(terminalSessionID: session.id)
     }
 
     func reactivateAll(sessionManager: SessionManager) {
@@ -238,14 +280,12 @@ final class SessionListController {
     }
 
     func renameSelected(sessions: [Session]) {
-        guard let id = selectedSessionID,
-              let session = sessions.first(where: { $0.id == id }) else { return }
+        guard let session = selectedSession(in: sessions) else { return }
         sessionToRename = session
     }
 
     func editNoteSelected(sessions: [Session]) {
-        guard let id = selectedSessionID,
-              let session = sessions.first(where: { $0.id == id }) else { return }
+        guard let session = selectedSession(in: sessions) else { return }
         sessionToEditNote = session
     }
 
@@ -255,7 +295,7 @@ final class SessionListController {
         on session: Session,
         sessionManager: SessionManager
     ) -> SessionListAction {
-        setSelection(toSessionID: session.id, syncColor: false)
+        setSelection(to: session, syncColor: false, sessionManager: sessionManager)
         switch action {
         case .rename:
             sessionToRename = session

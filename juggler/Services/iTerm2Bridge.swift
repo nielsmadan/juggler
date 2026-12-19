@@ -794,6 +794,7 @@ actor ITerm2Bridge: TerminalBridge {
             logDebug(.daemon, "Terminal info update for: \(sessionID)")
             SessionManager.shared.updateSessionTerminalInfo(
                 terminalSessionID: sessionID,
+                terminalType: .iterm2,
                 tabName: event.tabName ?? "Tab",
                 windowName: event.windowName ?? "Window",
                 paneIndex: event.paneIndex ?? 0,

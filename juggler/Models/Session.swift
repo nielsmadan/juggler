@@ -67,17 +67,18 @@ extension String? {
 
 struct Session: Identifiable, Codable, Equatable {
     private(set) var agentSessionID: String // May be shared across split panes
-    let terminalSessionID: String // e.g., "w0t0p0:UUID"
+    private(set) var terminalSessionID: String // e.g., "w0t0p0:UUID"
     var tmuxPane: String? // e.g., "%1", nil if not inside tmux
 
     var id: String {
-        if let pane = tmuxPane {
-            return "\(terminalSessionID):\(pane)"
-        }
-        return terminalSessionID
+        Self.rowID(terminalSessionID: terminalSessionID, tmuxPane: tmuxPane, terminalType: terminalType)
     }
 
-    let terminalType: TerminalType
+    var terminalFocusID: String {
+        Self.rowID(terminalSessionID: terminalSessionID, tmuxPane: nil, terminalType: terminalType)
+    }
+
+    private(set) var terminalType: TerminalType
     private(set) var agent: String
     var projectPath: String
     var terminalTabName: String?
@@ -98,9 +99,7 @@ struct Session: Identifiable, Codable, Equatable {
     var transcriptPath: String?
     var remoteHost: String?
 
-    // Live local pane handle (iTerm2 pane UUID / kitty window id), learned from focus events.
-    // Set only for remote tmux sessions, whose captured `terminalSessionID` is stale (tmux
-    // caches the terminal's session env var). Takes precedence over `terminalSessionID` when set.
+    // Live local pane handle for remote tmux, learned from focus or a relocated hook binding.
     var liveHostPaneID: String?
 
     var disposition = SessionDisposition.empty
@@ -110,12 +109,15 @@ struct Session: Identifiable, Codable, Equatable {
     var isPrioritized: Bool { disposition.isPrioritized }
     var isCycleEligible: Bool { state.isIncludedInCycle && !isHidden }
     private(set) var scriptID = UUID()
+    private(set) var provisionalScriptID: UUID?
     var notificationToken = UUID()
     var automationToken = UUID()
     var hookUpdateToken = UUID()
     var wasAwaitingUserBeforeBackburner: Bool { disposition.backburner?.wasAwaitingUser ?? false }
 
     var hooklinesinkerBindingIDs: Set<String> = []
+    private(set) var currentHookBinding: HookBindingIdentity?
+    private(set) var hasMovedHookTerminal = false
     var bindingTurnObservations: [String: BindingTurnObservation] = [:]
 
     var details = SessionDetails()
@@ -245,8 +247,36 @@ struct Session: Identifiable, Codable, Equatable {
 }
 
 extension Session {
+    nonisolated static func rowID(terminalSessionID: String, tmuxPane: String?, terminalType: TerminalType) -> String {
+        let terminalID = if terminalType == .iterm2, !hasTerminalNamespace(terminalSessionID) {
+            terminalSessionID
+        } else {
+            "\(terminalType.rawValue):\(terminalSessionID)"
+        }
+        return tmuxPane.map { "\(terminalID):\($0)" } ?? terminalID
+    }
+
+    private nonisolated static func hasTerminalNamespace(_ id: String) -> Bool {
+        TerminalType.allCases.contains { id.hasPrefix("\($0.rawValue):") }
+    }
+
     nonisolated static func matchesTerminalID(_ terminalID: String, reportedID: String) -> Bool {
         terminalID == reportedID || terminalID.hasSuffix(":\(reportedID)")
+    }
+
+    nonisolated static func sameTerminalPane(_ lhs: String, _ rhs: String, type: TerminalType) -> Bool {
+        if type == .iterm2 {
+            return matchesTerminalID(lhs, reportedID: rhs) || matchesTerminalID(rhs, reportedID: lhs)
+        }
+        return lhs == rhs
+    }
+
+    func matchesTerminalFocus(_ focusID: String) -> Bool {
+        terminalFocusID == focusID ||
+            (terminalType == .iterm2 && !Self.hasTerminalNamespace(focusID) && Self.matchesTerminalID(
+                terminalSessionID,
+                reportedID: focusID
+            ))
     }
 
     var agentSessionIdentity: AgentSessionIdentity {
@@ -259,9 +289,48 @@ extension Session {
     }
 
     mutating func replaceAgentSessionIdentity(with identity: AgentSessionIdentity) {
+        provisionalScriptID = agent == identity.agent && agentSessionID.isEmpty && identity.isPersistent
+            ? scriptID : nil
         agent = identity.agent
         agentSessionID = identity.agentSessionID
         scriptID = UUID()
+        currentHookBinding = nil
+        hasMovedHookTerminal = false
+    }
+
+    mutating func recordHookBinding(_ binding: HookBindingIdentity, terminalHasMoved: Bool) {
+        if currentHookBinding != binding {
+            currentHookBinding = binding
+            hasMovedHookTerminal = terminalHasMoved
+        } else if terminalHasMoved {
+            hasMovedHookTerminal = true
+        }
+    }
+
+    func canRemove(for binding: HookBindingIdentity?) -> Bool {
+        guard let binding, let currentHookBinding else { return true }
+        return binding == currentHookBinding
+    }
+
+    mutating func relocateTerminal(to status: HooklinesinkerStatus) {
+        let terminalChanged = terminalType != status.resolvedTerminalType
+            || !Self.sameTerminalPane(terminalSessionID, status.terminalSessionID, type: terminalType)
+        let samePane = tmuxPane == status.tmux?.pane.nonEmpty
+        terminalSessionID = status.terminalSessionID
+        terminalType = status.resolvedTerminalType
+        tmuxPane = status.tmux?.pane.nonEmpty
+        tmuxSessionName = status.tmux?.sessionName.nonEmpty ?? (samePane ? tmuxSessionName : nil)
+        remoteHost = status.remoteHost.nonEmpty ?? remoteHost
+        terminalTabName = nil
+        terminalWindowName = nil
+        paneIndex = 0
+        paneCount = 1
+        if terminalChanged { hasMovedHookTerminal = true }
+        if remoteHost == nil || tmuxPane == nil {
+            liveHostPaneID = nil
+        } else if terminalChanged {
+            liveHostPaneID = terminalSessionID
+        }
     }
 
     mutating func recordBindingTurns(bindingID: String?, detailsChange: DetailsChange?) {

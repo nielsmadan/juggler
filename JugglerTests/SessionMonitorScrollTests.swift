@@ -20,8 +20,8 @@ struct SessionMonitorScrollTests {
         let second = try #require(manager.monitorReveal)
 
         #expect(manager.focusedSessionID == pane.terminalSessionID)
-        #expect(first.sessionID == pane.id)
-        #expect(second.sessionID == pane.id)
+        #expect(first.scriptID == pane.scriptID)
+        #expect(second.scriptID == pane.scriptID)
         #expect(second.source == .terminalFocus)
         #expect(second != first)
     }
@@ -34,7 +34,7 @@ struct SessionMonitorScrollTests {
         manager.frontmostTerminalTypeProvider = { .kitty }
         #expect(manager.listEmptyState == .allHidden)
 
-        manager.updateFocusedSession(terminalSessionID: pane.id, focusTerminalType: .kitty)
+        manager.updateFocusedSession(terminalSessionID: pane.terminalSessionID, focusTerminalType: .kitty)
         let reveal = try #require(manager.monitorReveal)
 
         #expect(manager.listedSessions.map(\.id) == [pane.id])
@@ -59,16 +59,16 @@ struct SessionMonitorScrollTests {
         let pane = makePane("42", terminal: .kitty)
         manager.testSetSessions([pane])
         manager.frontmostTerminalTypeProvider = { .kitty }
-        manager.updateFocusedSession(terminalSessionID: pane.id, focusTerminalType: .kitty)
+        manager.updateFocusedSession(terminalSessionID: pane.terminalSessionID, focusTerminalType: .kitty)
         let first = try #require(manager.monitorReveal)
 
         manager.setSessionHidden(sessionID: pane.id, isHidden: true)
-        manager.updateFocusedSession(terminalSessionID: pane.id, focusTerminalType: .kitty)
+        manager.updateFocusedSession(terminalSessionID: pane.terminalSessionID, focusTerminalType: .kitty)
         #expect(manager.listEmptyState == .allHidden)
         #expect(manager.session(for: first) == nil)
 
         manager.updateFocusedSession(terminalSessionID: "untracked", focusTerminalType: .kitty)
-        manager.updateFocusedSession(terminalSessionID: pane.id, focusTerminalType: .kitty)
+        manager.updateFocusedSession(terminalSessionID: pane.terminalSessionID, focusTerminalType: .kitty)
         let next = try #require(manager.monitorReveal)
         #expect(manager.session(for: next)?.id == pane.id)
     }
@@ -103,8 +103,8 @@ struct SessionMonitorScrollTests {
         await hotkeys.handleCycleForward(wasTerminalFrontmost: false)
         let second = try #require(manager.monitorReveal)
 
-        #expect(first.sessionID == pane.id)
-        #expect(second.sessionID == pane.id)
+        #expect(first.scriptID == pane.scriptID)
+        #expect(second.scriptID == pane.scriptID)
         #expect(second.source == .cycle)
         #expect(second != first)
     }
@@ -121,7 +121,7 @@ struct SessionMonitorScrollTests {
         await hotkeys.handleCycleBackward(wasTerminalFrontmost: true)
 
         #expect(await bridge.recordedActivationCalls() == [first.id])
-        #expect(manager.monitorReveal?.sessionID == first.id)
+        #expect(manager.monitorReveal?.scriptID == first.scriptID)
     }
 
     @Test func cyclingBackToTheForwardOriginRevealsItEvenIfItIsNowWorking() async {
@@ -133,12 +133,12 @@ struct SessionMonitorScrollTests {
         let bridge = SessionActivatorMockBridge()
         let hotkeys = await makeHotkeys(for: manager, bridge: bridge)
         await hotkeys.handleCycleForward(wasTerminalFrontmost: true)
-        manager.testSetSessions([makeSession("origin", state: .working), other])
+        manager.updateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
 
         await hotkeys.handleCycleBackward(wasTerminalFrontmost: true)
 
         #expect(await bridge.recordedActivationCalls() == [other.id, origin.id])
-        #expect(manager.monitorReveal?.sessionID == origin.id)
+        #expect(manager.monitorReveal?.scriptID == origin.scriptID)
     }
 
     @Test func queuedUndoRevealsTheActivatedOriginWithoutAFocusEventFromItsTerminal() async throws {
@@ -185,7 +185,7 @@ struct SessionMonitorScrollTests {
         await backward.value
 
         let reveal = try #require(manager.monitorReveal)
-        #expect(await wezterm.recordedActivationCalls() == [origin.id])
+        #expect(await wezterm.recordedActivationCalls() == [origin.terminalSessionID])
         #expect(reveal.source == .cycle)
         #expect(manager.session(for: reveal)?.id == origin.id)
 
@@ -210,7 +210,7 @@ struct SessionMonitorScrollTests {
         )
 
         await hotkeys.handleCycleForward(wasTerminalFrontmost: true)
-        #expect(manager.monitorReveal?.sessionID == cycleTarget.id)
+        #expect(manager.monitorReveal?.scriptID == cycleTarget.scriptID)
         let click = Task { await activator.activate(session: clicked, trigger: .guiSelect, policy: .explicit) }
         guard await waitForBridgeCall(clicked.id, on: bridge) else {
             click.cancel()
@@ -237,7 +237,7 @@ struct SessionMonitorScrollTests {
         await hotkeys.handleCycleForward(wasTerminalFrontmost: true)
 
         #expect(await bridge.recordedActivationCalls() == [stale.id, live.id])
-        #expect(manager.monitorReveal?.sessionID == live.id)
+        #expect(manager.monitorReveal?.scriptID == live.scriptID)
     }
 
     @Test func failedCycleDoesNotRequestAReveal() async {

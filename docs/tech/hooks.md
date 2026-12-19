@@ -72,10 +72,15 @@ Notes that matter when reading Juggler's code:
 - `phase` maps directly to `idle`, `working`, `permission`, or `compacting`. `HookEventMapper`
   classifies event names for identity changes and turn handling. An unrecognized phase decodes
   as `unknown` and Juggler logs and skips the update.
-- Sessions are keyed by `compositeSessionID` = `terminalSessionID[:tmuxPane]`, rebuilt from
-  `terminal`/`tmux`. `bindingId` is hooklinesinker's own key and is what startup hydration
-  dedupes on.
-- `running: false` removes the session, guarded by the stale-thread check below.
+- Rows use a terminal-qualified address derived from `terminal` and `tmux`. iTerm2 retains its
+  `terminalSessionID[:tmuxPane]` key unless the ID starts with a reserved terminal prefix. Other terminals
+  prefix the key with their type.
+  The terminal bridge receives the raw terminal ID. A nonempty `bindingId` for a known conversation
+  identifies its running process binding across terminal changes and is also what startup hydration
+  deduplicates on. Binding IDs are limited to 64 UTF-8 bytes and the session ID, terminal ID, tmux pane
+  and remote host to 4,096 bytes each when decoding status records.
+- `running: false` removes the current row for the binding, including when the end event carries
+  a different terminal address or omits it. The agent and conversation must agree.
 - A status with a tmux pane but no `terminal` removes that session's row in that pane:
   hooklinesinker withholds the terminal once the pane's tmux session has no attached client,
   because the inherited terminal variables name whichever tab started the tmux server. With no
@@ -112,6 +117,36 @@ Notes that matter when reading Juggler's code:
 Terminal, tmux, git and SSH detection all happen inside hooklinesinker now; Juggler no longer
 has a shell script reading `$ITERM_SESSION_ID` and friends for these agents.
 
+### Live binding relocation and ordering
+
+`SessionManager` tracks each row's current hook binding alongside historical binding IDs and
+per-conversation turn observations. A live status for that same binding can change the terminal and
+tmux address, for example when a remote tmux session is reattached from a different iTerm2 tab.
+Re-keying preserves the row's scripting UUID, queue entry, conversation fields and timing. A phase
+change still drives the usual state and disposition transitions. Terminal metadata is refreshed for
+the new address. A moved remote binding uses its newly reported terminal ID for activation,
+including when the row was removed during detachment and then recreated.
+The focus-based host-pane fallback remains available until the producer reports a changed terminal
+for that binding. Hooklinesinker's protocol does not identify the source of the terminal address.
+A binding has one reported activation address even when several tmux clients are attached.
+
+`recordHookObservation` advances the latest observed time for each binding before address admission.
+Observation and row application run together on MainActor. Older phase, metadata, move, end and detach
+statuses are rejected even when the newer observation could not claim its destination. Accepted address
+claims are recorded separately and compared when bindings compete for the same address on the same host.
+A known binding can reclaim a new address after detaching, and a valid newer same-host move can displace
+the previous occupant. Different terminal types have independent addresses. Conflicting known moves
+between hosts leave the current rows in place until a later lifecycle event resolves ownership.
+Ignored Codex permission events can update an existing binding's address while preserving its prior phase.
+Missing SSH host metadata for a known binding is recovered from the tracked row or its last accepted claim.
+Juggler remembers recently ended and detached bindings, pruning the oldest inactive observations when the
+count exceeds 4,096. A terminal-close event or metadata refresh for the previous terminal leaves a
+relocated row intact. Reset Sessions clears the observation history.
+
+Protocol 1 timestamps have whole-second resolution and delivery can arrive out of order. Statuses
+with the same timestamp are applied in arrival order, with live statuses taking precedence over
+equal-time launch snapshots. Resolving ambiguities within a second requires a producer-side ordering field.
+
 ### Hydration at launch
 
 `JugglerApp` starts the hook server, then calls `sessions --json` once and replays every
@@ -134,9 +169,9 @@ Records the user removed are skipped too. **Remove** in a row's context menu
 removal time, in `HiddenBindingStore` (UserDefaults key `hiddenSessionBindings`). Hydration skips
 such a binding unless its record's `observedAt` is later than the removal, which catches activity
 Juggler missed while it was not running. `observedAt` has whole-second resolution, so activity
-missed in the same second as the removal stays hidden until the next event. Any live `running`
-status for the binding reveals it and brings the row back, whatever its timestamp. Automatic
-removals (terminal closed, session ended, tmux detached) hide nothing.
+missed in the same second as the removal stays hidden until the next event. An accepted live `running`
+status for the binding reveals it and brings the row back, even if its timestamp precedes the dismissal time.
+Automatic removals (terminal closed, session ended, tmux detached) hide nothing.
 
 `HookServer.hydrate(from:)` prunes hidden bindings the snapshot no longer lists, but only when
 the snapshot read the whole ledger: no skipped records and no problems other than sink, ingest
@@ -167,7 +202,8 @@ disposition and notification rules as launch hydration.
 
 Settings → General → Reset Sessions runs `sessions reset --json` through
 `HooklinesinkerClient.resetSessions()`, then `SessionManager.completeSessionReset()` clears the rows,
-focus, cycling state, stale-binding suppression and all stored hidden/backburner dispositions after committing in-progress busy time
+focus, cycling state, hook observations, stale-binding suppression and all stored hidden/backburner dispositions
+after committing in-progress busy time
 (`SessionReset.run`). hooklinesinker sends a `swept` event only for dead sessions and nothing
 for live ones, so clearing the rows is Juggler's job. If the command exits nonzero, Juggler clears nothing and shows its stderr: rows
 cleared while the ledger kept their records would come back at the next launch. A reset that

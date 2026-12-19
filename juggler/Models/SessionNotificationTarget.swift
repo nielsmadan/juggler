@@ -1,7 +1,6 @@
 import Foundation
 
 nonisolated struct SessionNotificationTarget: Codable, Equatable, Sendable {
-    let sessionID: String
     let identity: AgentSessionIdentity?
     let token: UUID
     let sequence: UInt64
@@ -13,8 +12,7 @@ nonisolated struct SessionNotificationTarget: Codable, Equatable, Sendable {
         return ["sessionTarget": json]
     }
 
-    init(sessionID: String, identity: AgentSessionIdentity?, token: UUID, sequence: UInt64) {
-        self.sessionID = sessionID
+    init(identity: AgentSessionIdentity?, token: UUID, sequence: UInt64) {
         self.identity = identity
         self.token = token
         self.sequence = sequence

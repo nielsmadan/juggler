@@ -33,7 +33,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func terminalBundleID(for handoff: ClickHandoff) -> String? {
-        if let target = handoff.target, sessionManager.session(for: target) == nil { return nil }
+        if let target = handoff.target {
+            return sessionManager.session(for: target)?.terminalType.bundleIdentifier
+        }
         return handoff.terminalBundleID
     }
 

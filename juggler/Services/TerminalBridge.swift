@@ -64,17 +64,17 @@ enum TerminalActivation {
         trigger: ActivationTrigger,
         sessionManager: SessionManager = .shared,
         registry: TerminalBridgeRegistry = .shared,
-        revalidate: @MainActor (Session) throws -> Session = { $0 }
+        revalidate: @MainActor (Session) throws -> Session = { $0 },
+        validateCurrentActivation: @MainActor (Session) throws -> Void = { _ in }
     ) async throws -> Session {
         guard let bridge = await registry.bridge(for: session.terminalType) else {
             logError(.session, "No bridge available for \(session.terminalType.displayName)")
             throw TerminalBridgeError.bridgeNotAvailable(session.terminalType)
         }
+        let terminalType = session.terminalType
         let session = try revalidate(session)
-        // A remote tmux session's terminalSessionID is stale (tmux caches ITERM_SESSION_ID
-        // in its environment), so once we've learned the live local pane hosting it we
-        // address that instead. Falls back to terminalSessionID for every other session
-        // (and treats an empty binding as absent, so it can never mask a good id).
+        guard session.terminalType == terminalType else { throw SessionActivationError.invalidated }
+        // Remote tmux sessions may carry an inherited terminal ID, so prefer a known live local pane.
         let activationID = session.liveHostPaneID.flatMap { $0.isEmpty ? nil : $0 }
             ?? session.terminalSessionID
 
@@ -83,21 +83,27 @@ enum TerminalActivation {
         // asserts).
         guard !activationID.isEmpty else {
             await MainActor.run {
-                logWarning(.session, "Session '\(session.id)' has no terminal session ID, removing")
-                sessionManager.removeSession(sessionID: session.id)
+                if sessionManager.sessions.contains(where: { $0.id == session.id && $0.scriptID == session.scriptID }) {
+                    logWarning(.session, "Session '\(session.id)' has no terminal session ID, removing")
+                    sessionManager.removeSession(sessionID: session.id)
+                }
             }
             throw TerminalBridgeError.sessionNotFound(session.id)
         }
         do {
             try await bridge.activate(sessionID: activationID)
-        } catch let error as TerminalBridgeError {
-            if case let .commandFailed(message) = error,
-               await isSessionGone(bridge: bridge, activationID: activationID, message: message) {
+        } catch {
+            try validateCurrentActivation(session)
+            if let bridgeError = error as? TerminalBridgeError, case let .commandFailed(message) = bridgeError {
+                let gone = await isSessionGone(bridge: bridge, activationID: activationID, message: message)
+                try validateCurrentActivation(session)
+                guard gone else { throw error }
                 await MainActor.run {
-                    logWarning(.session, "Session '\(session.id)' not found in terminal, removing")
                     if sessionManager.sessions.contains(where: {
-                        $0.id == session.id && $0.agentSessionIdentity == session.agentSessionIdentity
+                        $0.id == session.id && $0.scriptID == session.scriptID
+                            && $0.hookUpdateToken == session.hookUpdateToken
                     }) {
+                        logWarning(.session, "Session '\(session.id)' not found in terminal, removing")
                         sessionManager.removeSession(sessionID: session.id)
                     }
                 }
@@ -105,18 +111,26 @@ enum TerminalActivation {
             }
             throw error
         }
+        try validateCurrentActivation(session)
         // Local tmux only: the `tmux` client runs on this Mac. For a remote tmux session
         // (over ssh) the pane id belongs to the remote server, so a local select-pane
         // would target the wrong tmux — skip it.
         if let tmuxPane = session.tmuxPane, shouldRunLocalTmuxSelect(for: session) {
             await selectTmuxPane(tmuxPane)
+            try validateCurrentActivation(session)
         }
         guard shouldHighlight(for: trigger) else { return session }
-        try await bridge.highlight(
-            sessionID: activationID,
-            tabConfig: tabHighlightConfig(for: session, sessionManager: sessionManager),
-            paneConfig: paneHighlightConfig(for: session, sessionManager: sessionManager)
-        )
+        do {
+            try await bridge.highlight(
+                sessionID: activationID,
+                tabConfig: tabHighlightConfig(for: session, sessionManager: sessionManager),
+                paneConfig: paneHighlightConfig(for: session, sessionManager: sessionManager)
+            )
+        } catch {
+            try validateCurrentActivation(session)
+            throw error
+        }
+        try validateCurrentActivation(session)
         return session
     }
 

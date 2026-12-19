@@ -18,7 +18,7 @@ nonisolated struct HooklinesinkerStatus: Sendable {
     let terminal: TerminalIdentity?
     let tmux: TmuxIdentity?
     let git: GitIdentity?
-    let remoteHost: String?
+    var remoteHost: String?
     let activity: Activity?
 
     struct SessionIdentity: Sendable {
@@ -79,6 +79,14 @@ nonisolated struct HooklinesinkerStatus: Sendable {
         agent == "claude" ? "claude-code" : agent
     }
 
+    var agentSessionIdentity: AgentSessionIdentity {
+        AgentSessionIdentity(agent: jugglerAgent, agentSessionID: session.id)
+    }
+
+    var bindingIdentity: HookBindingIdentity? {
+        HookBindingIdentity(id: bindingId, conversation: agentSessionIdentity)
+    }
+
     var isFromSupportedAgent: Bool {
         HooklinesinkerAgent(rawValue: agent) != nil
     }
@@ -87,9 +95,9 @@ nonisolated struct HooklinesinkerStatus: Sendable {
         terminal?.sessionId ?? ""
     }
 
-    var compositeSessionID: String {
-        guard let pane = tmux?.pane, !pane.isEmpty else { return terminalSessionID }
-        return "\(terminalSessionID):\(pane)"
+    var rowID: String {
+        Session.rowID(terminalSessionID: terminalSessionID, tmuxPane: tmux?.pane.nonEmpty,
+                      terminalType: resolvedTerminalType)
     }
 
     var resolvedTerminalType: TerminalType {
@@ -115,6 +123,17 @@ nonisolated struct HooklinesinkerStatus: Sendable {
             processStartedAt: process.flatMap { try? Date($0.startedAt, strategy: .iso8601) },
             observedAt: observedDate
         )
+    }
+}
+
+nonisolated struct HookBindingIdentity: Hashable {
+    let id: String
+    let conversation: AgentSessionIdentity
+
+    init?(id: String?, conversation: AgentSessionIdentity) {
+        guard let id = id.nonEmpty, conversation.isPersistent else { return nil }
+        self.id = id
+        self.conversation = conversation
     }
 }
 
@@ -163,6 +182,11 @@ nonisolated extension HooklinesinkerStatus: Decodable {
         git = try container.decodeIfPresent(GitIdentity.self, forKey: .git)
         remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost)
         activity = try? container.decodeIfPresent(Activity.self, forKey: .activity)
+        let addressFields = [session.id, terminal?.sessionId, tmux?.pane, remoteHost].compactMap { $0 }
+        guard bindingId.utf8.count <= 64, addressFields.allSatisfy({ $0.utf8.count <= 4096 }) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Hook binding or address exceeds size limit"))
+        }
     }
 
     enum CodingKeys: String, CodingKey {

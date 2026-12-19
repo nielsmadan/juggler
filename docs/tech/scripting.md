@@ -124,8 +124,8 @@ Optional fields are omitted when unavailable.
 | `isHidden`, `isPrioritized` | Conversation flags for visibility and priority. |
 | `isFocused` | `true` for the single currently resolved focused row, if any. |
 | `terminalType` | Terminal identifier. The wire values are `iterm2`, `kitty`, `wezterm`, and `ghostty`. |
-| `terminalSessionID` | Tracked terminal session identifier. Several tmux panes can share it. |
-| `layoutPaneID` | Optional bare iTerm2 outer pane ID for matching against the host terminal layout. For remote tmux, it appears once Juggler has learned the local pane binding. Several rows can share it. |
+| `terminalSessionID` | Raw terminal session identifier, scoped to `terminalType` and updated on a binding move. Several tmux panes can share it. |
+| `layoutPaneID` | Optional bare iTerm2 outer pane ID for matching against the host terminal layout. For remote tmux, it appears once Juggler has learned the local pane from focus or a binding move. Several rows can share it. |
 | `tmuxPane` | Optional tmux pane identifier. |
 | `displayName` | Custom name, then tmux session name for tmux rows or tab name for other rows, then project folder. |
 | `customName` | Optional user-set custom name. |
@@ -134,7 +134,8 @@ Optional fields are omitted when unavailable.
 | `terminalWindowName`, `terminalTabName` | Optional terminal window and tab names. |
 
 Juggler issues a fresh UUID on row creation and when a pane's agent conversation changes
-or first becomes known. Discard saved IDs across app restarts and session resets.
+or first becomes known. A move of the same running hooklinesinker binding retains its UUID.
+Discard saved IDs across app restarts and session resets.
 Use terminal identifiers for layout matching and include every matching row's own `id`
 in a permutation. [Snapshot fields](../../juggler/Models/ScriptSession.swift)
 

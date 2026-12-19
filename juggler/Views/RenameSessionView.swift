@@ -11,6 +11,7 @@ struct RenameSessionView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var customName: String = ""
+    @State private var unavailable = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -20,8 +21,7 @@ struct RenameSessionView: View {
             TextField("Custom name", text: $customName)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
-                    sessionManager.renameSession(terminalSessionID: session.id, customName: customName)
-                    dismiss()
+                    save(customName)
                 }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -34,6 +34,11 @@ struct RenameSessionView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if unavailable {
+                Text("Session No Longer Available")
+                    .foregroundStyle(.secondary)
+            }
+
             HStack {
                 Button("Cancel") {
                     dismiss()
@@ -43,13 +48,11 @@ struct RenameSessionView: View {
                 Spacer()
 
                 Button("Clear") {
-                    sessionManager.renameSession(terminalSessionID: session.id, customName: nil)
-                    dismiss()
+                    save(nil)
                 }
 
                 Button("Save") {
-                    sessionManager.renameSession(terminalSessionID: session.id, customName: customName)
-                    dismiss()
+                    save(customName)
                 }
                 .keyboardShortcut(.return)
                 .buttonStyle(.borderedProminent)
@@ -59,6 +62,14 @@ struct RenameSessionView: View {
         .frame(width: 300)
         .onAppear {
             customName = session.customName ?? ""
+        }
+    }
+
+    private func save(_ name: String?) {
+        if sessionManager.renameSession(for: session, customName: name) {
+            dismiss()
+        } else {
+            unavailable = true
         }
     }
 }

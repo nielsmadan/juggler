@@ -55,7 +55,7 @@ final class SessionMenuController {
     }
 
     var session: Session? {
-        sessionManager.sessions.first { $0.id == target.id && Self.isSameConversation($0, as: target) }
+        sessionManager.sessionForEditor(target)
     }
 
     var acceptsShortcuts: Bool {
@@ -104,7 +104,7 @@ final class SessionMenuController {
             return
         case .rename:
             guard let session else { return closeAsUnavailable() }
-            sessionManager.renameSession(terminalSessionID: session.id, customName: draft)
+            sessionManager.renameSession(for: session, customName: draft)
             close()
         case .note:
             guard sessionManager.updateNote(for: target, note: draft) else { return closeAsUnavailable() }
@@ -115,7 +115,7 @@ final class SessionMenuController {
     func clearName() {
         guard !isClosed, mode == .rename else { return }
         guard let session else { return closeAsUnavailable() }
-        sessionManager.renameSession(terminalSessionID: session.id, customName: nil)
+        sessionManager.renameSession(for: session, customName: nil)
         close()
     }
 

@@ -774,8 +774,20 @@ struct SessionManagerTests {
             agentSessionID: "c2", terminalSessionID: "s2", projectPath: "/same-project", state: .idle
         )
 
-        manager.updateSessionTerminalInfo(terminalSessionID: "s1", tabName: nil, paneIndex: 0, paneCount: 2)
-        manager.updateSessionTerminalInfo(terminalSessionID: "s2", tabName: nil, paneIndex: 1, paneCount: 2)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "s1",
+            terminalType: .iterm2,
+            tabName: nil,
+            paneIndex: 0,
+            paneCount: 2
+        )
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "s2",
+            terminalType: .iterm2,
+            tabName: nil,
+            paneIndex: 1,
+            paneCount: 2
+        )
 
         let name1 = manager.disambiguatedDisplayName(for: manager.sessions[0])
         let name2 = manager.disambiguatedDisplayName(for: manager.sessions[1])
@@ -795,8 +807,20 @@ struct SessionManagerTests {
             agentSessionID: "c2", terminalSessionID: "s2", projectPath: "/b/project", state: .idle
         )
 
-        manager.updateSessionTerminalInfo(terminalSessionID: "s1", tabName: "tab-a", paneIndex: 0, paneCount: 1)
-        manager.updateSessionTerminalInfo(terminalSessionID: "s2", tabName: "tab-b", paneIndex: 1, paneCount: 1)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "s1",
+            terminalType: .iterm2,
+            tabName: "tab-a",
+            paneIndex: 0,
+            paneCount: 1
+        )
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "s2",
+            terminalType: .iterm2,
+            tabName: "tab-b",
+            paneIndex: 1,
+            paneCount: 1
+        )
 
         let name1 = manager.disambiguatedDisplayName(for: manager.sessions[0], titleMode: .folderName)
         let name2 = manager.disambiguatedDisplayName(for: manager.sessions[1], titleMode: .folderName)
@@ -927,7 +951,7 @@ struct SessionManagerTests {
             makeSession("def-456")
         ])
 
-        manager.removeSessionsByTerminalID("abc-123")
+        manager.removeSessionsByTerminalID("abc-123", terminalType: .iterm2)
 
         #expect(manager.sessions.count == 1)
         #expect(manager.sessions[0].terminalSessionID == "def-456")
@@ -952,7 +976,7 @@ struct SessionManagerTests {
         manager.testSetSessions([session])
 
         // Bare UUID should match via ":UUID" suffix
-        manager.removeSessionsByTerminalID("abc-123")
+        manager.removeSessionsByTerminalID("abc-123", terminalType: .iterm2)
 
         #expect(manager.sessions.isEmpty)
     }
@@ -965,7 +989,7 @@ struct SessionManagerTests {
             makeSession("s2")
         ])
 
-        manager.removeSessionsByTerminalID("")
+        manager.removeSessionsByTerminalID("", terminalType: .iterm2)
 
         #expect(manager.sessions.count == 2)
     }
@@ -978,7 +1002,7 @@ struct SessionManagerTests {
             makeSession("s2")
         ])
 
-        manager.removeSessionsByTerminalID("nonexistent")
+        manager.removeSessionsByTerminalID("nonexistent", terminalType: .iterm2)
 
         #expect(manager.sessions.count == 2)
     }
@@ -1016,7 +1040,7 @@ struct SessionManagerTests {
         let s3 = makeSession("other-session")
         manager.testSetSessions([s1, s2, s3])
 
-        manager.removeSessionsByTerminalID("w0t0p0:shared-uuid")
+        manager.removeSessionsByTerminalID("w0t0p0:shared-uuid", terminalType: .iterm2)
 
         #expect(manager.sessions.count == 1)
         #expect(manager.sessions[0].terminalSessionID == "other-session")
@@ -1072,7 +1096,7 @@ struct SessionManagerTests {
         )
 
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "s1", tabName: "My Tab", paneIndex: 1, paneCount: 3
+            terminalSessionID: "s1", terminalType: .iterm2, tabName: "My Tab", paneIndex: 1, paneCount: 3
         )
 
         #expect(manager.sessions[0].terminalTabName == "My Tab")
@@ -1084,7 +1108,7 @@ struct SessionManagerTests {
         let manager = SessionManager()
 
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "nonexistent", tabName: "Tab", paneIndex: 0, paneCount: 1
+            terminalSessionID: "nonexistent", terminalType: .iterm2, tabName: "Tab", paneIndex: 0, paneCount: 1
         )
 
         #expect(manager.sessions.isEmpty)
@@ -1098,7 +1122,8 @@ struct SessionManagerTests {
         )
 
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "s1", tabName: "Tab", windowName: "Window", paneIndex: 0, paneCount: 1
+            terminalSessionID: "s1", terminalType: .iterm2, tabName: "Tab", windowName: "Window", paneIndex: 0,
+            paneCount: 1
         )
 
         #expect(manager.sessions[0].terminalWindowName == "Window")
@@ -1122,7 +1147,7 @@ struct SessionManagerTests {
         manager.testSetSessions([s1, s2])
 
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "w0t0p0:abc", tabName: "Shared Tab", paneIndex: 0, paneCount: 2
+            terminalSessionID: "w0t0p0:abc", terminalType: .iterm2, tabName: "Shared Tab", paneIndex: 0, paneCount: 2
         )
 
         #expect(manager.sessions[0].terminalTabName == "Shared Tab")
@@ -1145,7 +1170,7 @@ struct SessionManagerTests {
 
         #expect(manager.sessions.count == 1)
         let s = manager.sessions[0]
-        #expect(s.id == "s1:%1")
+        #expect(s.id == "kitty:s1:%1")
         #expect(s.tmuxSessionName == "dev")
         #expect(s.terminalType == .kitty)
         #expect(s.agent == "opencode")
@@ -2508,11 +2533,11 @@ struct SessionManagerTests {
         let manager = SessionManager()
         let kittySession = makeKittySession("kitty1")
         manager.testSetSessions([kittySession, makeSession("iterm1")])
-        manager.testSetFocusedSessionID("kitty1")
+        manager.testSetFocusedSessionID(kittySession.id)
 
         manager.testReconcileFocusForTerminal(bundleID: TerminalType.kitty.bundleIdentifier)
 
-        #expect(manager.focusedSessionID == "kitty1")
+        #expect(manager.focusedSessionID == kittySession.id)
     }
 
     @MainActor
@@ -2525,7 +2550,7 @@ struct SessionManagerTests {
 
         manager.testReconcileFocusForTerminal(bundleID: TerminalType.kitty.bundleIdentifier)
 
-        #expect(manager.focusedSessionID == "kitty1")
+        #expect(manager.focusedSessionID == kittySession.id)
     }
 
     @MainActor
@@ -2536,7 +2561,7 @@ struct SessionManagerTests {
 
         manager.testReconcileFocusForTerminal(bundleID: TerminalType.kitty.bundleIdentifier)
 
-        #expect(manager.focusedSessionID == "kitty1")
+        #expect(manager.focusedSessionID == kittySession.id)
     }
 
     @MainActor
@@ -2544,11 +2569,11 @@ struct SessionManagerTests {
         let manager = SessionManager()
         let kittySession = makeKittySession("kitty1")
         manager.testSetSessions([kittySession, makeSession("iterm1")])
-        manager.testSetFocusedSessionID("kitty1")
+        manager.testSetFocusedSessionID(kittySession.id)
 
         manager.testReconcileFocusForTerminal(bundleID: TerminalType.iterm2.bundleIdentifier)
 
-        #expect(manager.focusedSessionID == "kitty1")
+        #expect(manager.focusedSessionID == kittySession.id)
     }
 
     @MainActor
@@ -2562,7 +2587,7 @@ struct SessionManagerTests {
 
         manager.testReconcileFocusForTerminal(bundleID: TerminalType.kitty.bundleIdentifier)
 
-        #expect(manager.focusedSessionID == "kitty1")
+        #expect(manager.focusedSessionID == kittySession.id)
     }
 
     // MARK: - Reorder × Mode × State Transition Matrix
@@ -3560,7 +3585,7 @@ struct SessionManagerTests {
         second.lastBecameWorking = end.addingTimeInterval(-20)
         manager.testSetSessions([first, second])
 
-        manager.removeSessionsByTerminalID("terminal", now: end)
+        manager.removeSessionsByTerminalID("terminal", terminalType: .iterm2, now: end)
 
         #expect(manager.sessions.isEmpty)
         #expect(store.busySeconds(for: end) == 30)

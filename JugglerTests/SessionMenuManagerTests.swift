@@ -165,6 +165,56 @@ struct SessionMenuManagerTests {
         #expect(QueueOrderMode.stored(in: defaults) == .grouped)
     }
 
+    @Test func renameFollowsTheBindingWhenItsTerminalMoves() async throws {
+        let sessionManager = focusedManager([], focused: "pane")
+        let server = HookServer(sessionManager: sessionManager, terminalBridgeRegistry: TerminalBridgeRegistry())
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", sessionID: "conversation", terminalSessionID: "pane"
+        ))
+        let sessionMenu = menu(sessionManager)
+        let controller = try openController(sessionMenu)
+        controller.perform(.rename)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", observedAt: "2026-09-04T12:00:01Z",
+            sessionID: "conversation", terminalSessionID: "moved"
+        ))
+        controller.save("Relocated")
+        #expect(controller.isClosed)
+        #expect(sessionManager.sessions.first?.terminalSessionID == "moved")
+        #expect(sessionManager.sessions.first?.customName == "Relocated")
+        await server.stop()
+    }
+
+    @Test func aProvisionalMenuNoteFollowsIdentityAssignmentAndRelocation() async throws {
+        let sessionManager = focusedManager([], focused: "pane")
+        let server = HookServer(sessionManager: sessionManager, terminalBridgeRegistry: TerminalBridgeRegistry())
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", sessionID: "", terminalSessionID: "pane"
+        ))
+        let sessionMenu = menu(sessionManager)
+        let controller = try openController(sessionMenu)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", observedAt: "2026-09-04T12:00:01Z",
+            sessionID: "conversation", terminalSessionID: "pane"
+        ))
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", observedAt: "2026-09-04T12:00:02Z",
+            sessionID: "conversation", terminalSessionID: "moved"
+        ))
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "other", agent: "codex", observedAt: "2026-09-04T12:00:03Z",
+            sessionID: "other", terminalSessionID: "pane"
+        ))
+        let other = try #require(sessionManager.sessions.first { $0.agentSessionID == "other" })
+        #expect(sessionManager.updateNote(for: other, note: "Other note"))
+        controller.perform(.note)
+        #expect(controller.mode == .note)
+        controller.save("Relocated note")
+        #expect(sessionManager.sessions.first { $0.agentSessionID == "conversation" }?.note == "Relocated note")
+        #expect(sessionManager.sessions.first { $0.agentSessionID == "other" }?.note == "Other note")
+        await server.stop()
+    }
+
     @Test func renameSavesAndCloses() throws {
         let sessionManager = focusedManager([session("focused")], focused: "focused")
         let menu = menu(sessionManager)

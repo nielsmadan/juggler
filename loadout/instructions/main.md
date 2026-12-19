@@ -50,7 +50,9 @@ commands, pins, development builds and release rehearsals:
 
 **Bridges & session identity:**
 - `TerminalBridgeRegistry` is an `actor` singleton (`.shared`) mapping `TerminalType → any TerminalBridge`; `JugglerApp` registers the bridges and starts each one based on its `@AppStorage` key.
-- `Session` has a composite identity: `terminalSessionID` plus optional `tmuxPane`.
+- `Session.id` is a terminal-qualified row address with optional `tmuxPane`. iTerm2 normally retains its
+  composite terminal ID, while other terminals prefix the address with `terminalType`. The scripting
+  UUID (`scriptID`) persists when a hooklinesinker binding relocates.
 
 Folder roles and entry points: [docs/tech/overview.md](docs/tech/overview.md#components).
 

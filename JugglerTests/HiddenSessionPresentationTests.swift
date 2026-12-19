@@ -241,7 +241,7 @@ struct HiddenSessionPresentationTests {
         manager.isTerminalAppActive = false
         manager.showsHiddenSessions = true
         manager.showsHiddenSessions = false
-        #expect(manager.listedSessions.map(\.id) == ["1", "2"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "kitty:2"])
     }
 
     @Test func revealFollowsLiveFocusAcrossHiddenSessions() {
@@ -252,18 +252,18 @@ struct HiddenSessionPresentationTests {
 
         manager.updateFocusedSession(terminalSessionID: "2", focusTerminalType: .kitty)
         manager.updateFocusedSession(terminalSessionID: "3", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["1", "3"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "kitty:3"])
 
         manager.updateFocusedSession(terminalSessionID: "1", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["1"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1"])
     }
 
     @Test func internalRefocusKeepsRevealedRowListed() {
         let manager = TestFixtures.isolatedSessionManager()
         manager.testSetSessions([makeKittySession("1"), makeKittySession("2", isHidden: true)])
         manager.updateFocusedSession(terminalSessionID: "2", focusTerminalType: .kitty)
-        manager.updateFocusedSession(terminalSessionID: "2")
-        #expect(manager.listedSessions.map(\.id) == ["1", "2"])
+        manager.updateFocusedSession(terminalSessionID: "kitty:2")
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "kitty:2"])
     }
 
     @Test func liveITermFocusRevealsAndSelectsHiddenRowFromBareUUID() {
@@ -318,9 +318,9 @@ struct HiddenSessionPresentationTests {
         iTermSession.disposition.isHidden = true
         manager.testSetSessions([makeKittySession("1"), iTermSession])
         manager.updateFocusedSession(terminalSessionID: "3", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["1"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1"])
         manager.updateFocusedSession(terminalSessionID: "3", focusTerminalType: .iterm2)
-        #expect(manager.listedSessions.map(\.id) == ["1", "3"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "3"])
     }
 
     @Test func revealedRowReplacesAllHiddenStateUntilFocusClears() {
@@ -328,7 +328,7 @@ struct HiddenSessionPresentationTests {
         manager.testSetSessions([makeKittySession("1", isHidden: true), makeKittySession("2", isHidden: true)])
 
         manager.updateFocusedSession(terminalSessionID: "2", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["2"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:2"])
         #expect(manager.listEmptyState == nil)
 
         manager.updateFocusedSession(terminalSessionID: nil, focusTerminalType: .kitty)
@@ -342,14 +342,14 @@ struct HiddenSessionPresentationTests {
         let controller = SessionListController()
 
         manager.updateFocusedSession(terminalSessionID: "1", focusTerminalType: .kitty)
-        controller.setSelection(toSessionID: "1", syncColor: false)
-        controller.toggleHidden(sessionID: "1", sessionManager: manager)
+        controller.setSelection(toSessionID: "kitty:1", syncColor: false)
+        controller.toggleHidden(sessionID: "kitty:1", sessionManager: manager)
         manager.updateFocusedSession(terminalSessionID: "1", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["2", "3"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:2", "kitty:3"])
 
         manager.updateFocusedSession(terminalSessionID: "2", focusTerminalType: .kitty)
         manager.updateFocusedSession(terminalSessionID: "1", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["1", "2", "3"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "kitty:2", "kitty:3"])
     }
 
     @Test func unhidingThenRehidingRevealedRowRemovesIt() {
@@ -357,12 +357,12 @@ struct HiddenSessionPresentationTests {
         manager.testSetSessions([makeKittySession("1", isHidden: true), makeKittySession("2")])
         let controller = SessionListController()
         manager.updateFocusedSession(terminalSessionID: "1", focusTerminalType: .kitty)
-        #expect(manager.listedSessions.map(\.id) == ["1", "2"])
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1", "kitty:2"])
 
-        controller.toggleHidden(sessionID: "1", sessionManager: manager)
-        #expect(manager.sessions.first { $0.id == "1" }?.isHidden == false)
-        controller.toggleHidden(sessionID: "1", sessionManager: manager)
-        #expect(manager.listedSessions.map(\.id) == ["2"])
+        controller.toggleHidden(sessionID: "kitty:1", sessionManager: manager)
+        #expect(manager.sessions.first { $0.id == "kitty:1" }?.isHidden == false)
+        controller.toggleHidden(sessionID: "kitty:1", sessionManager: manager)
+        #expect(manager.listedSessions.map(\.id) == ["kitty:2"])
     }
 
     @Test func sharedTerminalPaneRevealsOnlyWhenItHostsOneSession() {
@@ -386,8 +386,8 @@ struct HiddenSessionPresentationTests {
         manager.testSetSessions([makeKittySession("1"), makeKittySession("12", isHidden: true)])
         manager.isTerminalAppActive = true
         manager.updateFocusedSession(terminalSessionID: "2", focusTerminalType: .kitty)
-        #expect(manager.focusedSessionID == "2")
-        #expect(manager.listedSessions.map(\.id) == ["1"])
+        #expect(manager.focusedSessionID == "kitty:2")
+        #expect(manager.listedSessions.map(\.id) == ["kitty:1"])
         #expect(manager.focusedCommandSession == nil)
     }
 

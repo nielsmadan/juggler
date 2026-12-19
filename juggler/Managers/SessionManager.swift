@@ -35,6 +35,8 @@ final class SessionManager {
 
     private(set) var sessions: [Session] = []
     @ObservationIgnored private(set) var sessionResetGeneration = 0
+    @ObservationIgnored private var hookObservations: [HookBindingIdentity: HookObservation] = [:]
+    @ObservationIgnored private var hookObservationSequence: UInt64 = 0
     private(set) var scriptedQueueRevision = 0
     var showsHiddenSessions = false
 
@@ -52,9 +54,7 @@ final class SessionManager {
 
     var revealedHiddenSessionID: String? {
         guard let liveFocus, liveFocus.generation == focusGeneration else { return nil }
-        let focused = sessions.filter(isFocused)
-        guard focused.count == 1, let session = focused.first, session.isHidden,
-              session.terminalType == liveFocus.terminalType,
+        guard let session = focusedTrackedSession(in: liveFocus.terminalType), session.isHidden,
               !isRevealSuppressed(session.id) else { return nil }
         return session.id
     }
@@ -73,6 +73,25 @@ final class SessionManager {
         let generation: Int
         var sessionIDs: Set<String>
     }
+
+    private struct HookObservation {
+        let observedAt: Date
+        let sequence: UInt64
+        let wasLive: Bool
+        var claim: HookAddressClaim?
+        var terminalHasMoved: Bool
+    }
+
+    private struct HookAddressClaim {
+        let rowID: String
+        let terminalID: String
+        let terminalType: TerminalType
+        let remoteHost: String?
+        let observedAt: Date
+        let wasLive: Bool
+    }
+
+    private static let retainedHookObservations = 4096
 
     private var focusGeneration = 0
     private var liveFocus: LiveFocus?
@@ -193,11 +212,7 @@ final class SessionManager {
 
     private var automationContextToken = UUID()
 
-    /// Live local handle (iTerm2 pane UUID / kitty window id) of the most recently
-    /// focused pane per terminal, captured from that terminal's own focus events. Used
-    /// to bind remote tmux sessions — whose remote-captured `terminalSessionID` is stale
-    /// — to the live local pane/window hosting their tmux client. Keyed by terminal so a
-    /// kitty focus can never be mistaken for an iTerm2 one (and vice versa).
+    /// Last focused local pane per terminal, used as a fallback for inherited remote tmux terminal IDs.
     private(set) var lastFocusedLocalPaneByTerminal: [TerminalType: String] = [:]
 
     /// The frontmost app's terminal type, or nil if the frontmost app isn't a terminal.
@@ -228,15 +243,14 @@ final class SessionManager {
         guard let session = sessions.first(where: { $0.id == sessionID }), !session.isHidden else { return nil }
         notificationSequence += 1
         return SessionNotificationTarget(
-            sessionID: session.id, identity: session.noteKey,
+            identity: session.noteKey,
             token: session.notificationToken, sequence: notificationSequence
         )
     }
 
     func session(for target: SessionNotificationTarget) -> Session? {
         sessions.first {
-            $0.id == target.sessionID && !$0.isHidden
-                && $0.notificationToken == target.token && $0.noteKey == target.identity
+            !$0.isHidden && $0.notificationToken == target.token && $0.noteKey == target.identity
         }
     }
 
@@ -248,9 +262,9 @@ final class SessionManager {
 
     private func invalidateDeferredWork(at index: Int) {
         let id = sessions[index].id
+        if lastNotificationTarget?.token == sessions[index].notificationToken { lastNotificationTarget = nil }
         sessions[index].notificationToken = UUID()
         sessions[index].automationToken = UUID()
-        if lastNotificationTarget?.sessionID == id { lastNotificationTarget = nil }
         animationController.cancel(sessionID: id)
     }
 
@@ -343,7 +357,7 @@ final class SessionManager {
         }
 
         let id = UUID()
-        let sessionID: String
+        let scriptID: UUID
         let identity: AgentSessionIdentity
         let source: Source
     }
@@ -355,12 +369,12 @@ final class SessionManager {
     }
 
     private func makeMonitorReveal(for session: Session, source: MonitorReveal.Source) -> MonitorReveal? {
-        guard listedSession(id: session.id)?.agentSessionIdentity == session.agentSessionIdentity else { return nil }
-        return MonitorReveal(sessionID: session.id, identity: session.agentSessionIdentity, source: source)
+        guard listedSessions.contains(where: { $0.scriptID == session.scriptID }) else { return nil }
+        return MonitorReveal(scriptID: session.scriptID, identity: session.agentSessionIdentity, source: source)
     }
 
     func session(for reveal: MonitorReveal) -> Session? {
-        guard monitorReveal == reveal, let session = listedSession(id: reveal.sessionID),
+        guard monitorReveal == reveal, let session = listedSessions.first(where: { $0.scriptID == reveal.scriptID }),
               session.agentSessionIdentity == reveal.identity else { return nil }
         if reveal.source == .terminalFocus {
             guard isFocused(session), frontmostTerminalTypeProvider() == session.terminalType else { return nil }
@@ -379,7 +393,8 @@ final class SessionManager {
         guard matches.count == 1, let match = matches.first else { return nil }
         if let liveHostPaneID = match.liveHostPaneID {
             let liveMatches = sessions.filter {
-                $0.terminalType == terminalType && $0.liveHostPaneID == liveHostPaneID
+                guard $0.terminalType == terminalType, let peer = $0.liveHostPaneID else { return false }
+                return Session.sameTerminalPane(peer, liveHostPaneID, type: terminalType)
             }
             guard liveMatches.count == 1 else { return nil }
         }
@@ -402,8 +417,8 @@ final class SessionManager {
     private(set) var activationTarget: String?
     private var activationToken: ActivationToken?
     private var activationFocusContextToken: UUID?
-    private var lastCycleStep: (targetID: String, originID: String?)?
-    private var lastForwardCycle: (targetID: String, originID: String, at: Date)?
+    private var lastCycleStep: (targetID: UUID, originID: UUID?)?
+    private var lastForwardCycle: (targetID: UUID, originID: UUID, at: Date)?
     static let cycleBackUndoWindow: TimeInterval = 5
 
     struct ActivationToken: Equatable {
@@ -748,8 +763,7 @@ final class SessionManager {
             let isStillFocused: Bool = if let fid = focusedSessionID,
                                           let session = sessions.first(where: { $0.id == sessionID }) {
                 session.id == fid
-                    || session.terminalSessionID == fid
-                    || session.terminalSessionID.hasSuffix(":\(fid)")
+                    || session.matchesTerminalFocus(fid)
             } else {
                 false
             }
@@ -954,12 +968,12 @@ final class SessionManager {
 
     private func isFocused(_ session: Session) -> Bool {
         guard let focusedSessionID else { return false }
-        return session.id == focusedSessionID || session.terminalSessionID == focusedSessionID
+        return session.id == focusedSessionID || session.terminalFocusID == focusedSessionID
     }
 
     private func focusAliases(for paneID: String) -> [Session] {
         sessions.filter {
-            Session.matchesTerminalID($0.terminalSessionID, reportedID: paneID)
+            $0.matchesTerminalFocus(paneID)
         }
     }
 
@@ -997,7 +1011,7 @@ final class SessionManager {
         let fallback = cyclable[cyclingState.currentIndex % cyclable.count]
         guard let focusedID = focusedSessionID else { return fallback }
 
-        return cyclable.first { Session.matchesTerminalID($0.terminalSessionID, reportedID: focusedID) }
+        return cyclable.first { $0.matchesTerminalFocus(focusedID) }
             ?? fallback
     }
 
@@ -1037,10 +1051,20 @@ final class SessionManager {
         endActivation()
     }
 
+    func isCurrentActivation(_ token: ActivationToken, for target: Session) -> Bool {
+        guard activationToken == token, activationTarget == target.id,
+              let current = sessions.first(where: { $0.scriptID == target.scriptID }),
+              current.id == target.id, current.terminalType == target.terminalType else { return false }
+        return Session.sameTerminalPane(
+            current.liveHostPaneID.nonEmpty ?? current.terminalSessionID,
+            target.liveHostPaneID.nonEmpty ?? target.terminalSessionID, type: current.terminalType
+        )
+    }
+
     private func matchesTrackedSession(_ terminalSessionID: String) -> Bool {
         sessions.contains(where: {
             $0.id == terminalSessionID
-                || $0.terminalSessionID == terminalSessionID
+                || $0.terminalFocusID == terminalSessionID
         })
     }
 
@@ -1101,14 +1125,14 @@ final class SessionManager {
         )
 
         if let focusedID = focusedSessionID,
-           kittySessions.contains(where: { $0.id == focusedID || $0.terminalSessionID == focusedID }) {
+           kittySessions.contains(where: { $0.id == focusedID || $0.terminalFocusID == focusedID }) {
             logDebug(.kitty, "Reconcile: already focused on kitty session, no change needed")
             return
         }
 
         if let session = kittySessions.first {
             logDebug(.kitty, "Reconcile: setting focus to \(session.terminalSessionID)")
-            updateFocusedSession(terminalSessionID: session.terminalSessionID)
+            updateFocusedSession(terminalSessionID: session.terminalFocusID)
         } else {
             logDebug(.kitty, "Reconcile: no kitty sessions to reconcile")
         }
@@ -1130,23 +1154,14 @@ final class SessionManager {
         // Normalize: resolve bare UUIDs to the full terminalSessionID, and a remote tmux
         // session's stale id via its learned liveHostPaneID to the session's composite id,
         // so downstream matching can use exact equality instead of hasSuffix.
-        let resolved: String? = if let newID = terminalSessionID {
-            if sessions.contains(where: { $0.id == newID || $0.terminalSessionID == newID }) {
-                newID
-            } else if let session = sessions.first(where: { $0.liveHostPaneID == newID }) {
-                session.id
-            } else if !newID.isEmpty,
-                      let session = sessions.first(where: { $0.terminalSessionID.hasSuffix(":\(newID)") }) {
-                session.terminalSessionID
-            } else {
-                newID
-            }
+        let resolved: String? = if let newID = terminalSessionID, !newID.isEmpty {
+            resolveFocusAddress(newID, terminalType: focusTerminalType)
         } else {
-            nil
+            terminalSessionID
         }
 
         let matchesActivationTarget = sessions.contains {
-            $0.id == activationTarget && (resolved == $0.id || resolved == $0.terminalSessionID)
+            $0.id == activationTarget && (resolved == $0.id || resolved == $0.terminalFocusID)
         }
         let preservesFocusCommit = matchesActivationTarget && activationToken != nil
             && activationFocusContextToken == automationContextToken
@@ -1189,6 +1204,26 @@ final class SessionManager {
         }
 
         updateMonitorRevealFromFocus(foregroundTerminal: foregroundTerminal)
+    }
+
+    private func resolveFocusAddress(_ paneID: String, terminalType: TerminalType?) -> String {
+        let candidates = sessions.filter { terminalType == nil || $0.terminalType == terminalType }
+        let qualifiedID = terminalType.map { Session.rowID(
+            terminalSessionID: paneID, tmuxPane: nil, terminalType: $0
+        ) } ?? paneID
+        if candidates.contains(where: { $0.id == qualifiedID || $0.terminalFocusID == qualifiedID }) {
+            return qualifiedID
+        }
+        if let session = candidates.first(where: { $0.matchesTerminalFocus(qualifiedID) }) {
+            return session.terminalFocusID
+        }
+        if let session = candidates.first(where: { row in
+            guard let livePane = row.liveHostPaneID else { return false }
+            return Session.sameTerminalPane(livePane, paneID, type: row.terminalType)
+        }) {
+            return session.id
+        }
+        return qualifiedID
     }
 
     private func updateMonitorRevealFromFocus(foregroundTerminal: TerminalType?) {
@@ -1245,31 +1280,39 @@ final class SessionManager {
         return current ?? uuid
     }
 
-    /// Re-evaluates and applies the live host-pane binding for the session at `index`.
-    /// Binds against the last focused handle from the session's own terminal, and only
-    /// while that terminal is frontmost — so a remote tmux session is pinned to the pane
-    /// the user is actually looking at.
+    /// A reported terminal move takes precedence over focus-based guesses for inherited IDs.
     @MainActor
     private func applyLiveHostPaneBinding(at index: Int, event: String?) {
         let session = sessions[index]
         let needsBinding = (session.remoteHost?.isEmpty == false) && (session.tmuxPane != nil)
-        let newBinding = Self.resolveLiveHostPaneBinding(
-            current: session.liveHostPaneID,
-            lastFocusedPaneUUID: lastFocusedLocalPaneByTerminal[session.terminalType],
-            isHostTerminalFrontmost: frontmostTerminalTypeProvider() == session.terminalType,
-            event: event,
-            needsBinding: needsBinding
-        )
+        let newBinding = if needsBinding, session.hasMovedHookTerminal {
+            session.terminalSessionID
+        } else {
+            Self.resolveLiveHostPaneBinding(
+                current: session.liveHostPaneID,
+                lastFocusedPaneUUID: lastFocusedLocalPaneByTerminal[session.terminalType],
+                isHostTerminalFrontmost: frontmostTerminalTypeProvider() == session.terminalType,
+                event: event,
+                needsBinding: needsBinding
+            )
+        }
         if newBinding != session.liveHostPaneID {
             sessions[index].liveHostPaneID = newBinding
         }
     }
 
-    private func refreshBindingsRevealingHidden(at index: Int, event: String?, bindingID: String?) {
+    private func refreshBindings(at index: Int, event: String?, bindingID: String?, incoming: AgentSessionIdentity) {
+        if let bindingID = bindingID.nonEmpty {
+            hiddenBindings.reveal(bindingID)
+            sessions[index].hooklinesinkerBindingIDs.insert(bindingID)
+            if let binding = HookBindingIdentity(id: bindingID, conversation: incoming) {
+                sessions[index].recordHookBinding(
+                    binding,
+                    terminalHasMoved: hookObservations[binding]?.terminalHasMoved == true
+                )
+            }
+        }
         applyLiveHostPaneBinding(at: index, event: event)
-        guard let bindingID else { return }
-        hiddenBindings.reveal(bindingID)
-        sessions[index].hooklinesinkerBindingIDs.insert(bindingID)
     }
 
     private func updateAgentSessionIdentity(
@@ -1503,6 +1546,187 @@ final class SessionManager {
         )
     }
 
+    func session(forHookBinding binding: HookBindingIdentity?) -> Session? {
+        guard let binding else { return nil }
+        return sessions.first { $0.currentHookBinding == binding }
+    }
+
+    func resolveHookHost(_ status: HooklinesinkerStatus) -> HooklinesinkerStatus {
+        guard status.remoteHost.nonEmpty == nil, let binding = status.bindingIdentity else { return status }
+        var resolved = status
+        resolved.remoteHost = session(forHookBinding: binding)?.remoteHost.nonEmpty
+            ?? hookObservations[binding]?.claim?.remoteHost
+            ?? sessions.first {
+                $0.id == status.rowID && $0.agentSessionIdentity == status.agentSessionIdentity
+            }?.remoteHost.nonEmpty
+        return resolved
+    }
+
+    @discardableResult
+    func recordHookObservation(_ status: HooklinesinkerStatus, source: StatusSource) -> Bool {
+        guard let binding = status.bindingIdentity else { return true }
+        let previous = hookObservations[binding]
+        guard let observedAt = status.observedDate else { return previous == nil }
+        if let previous {
+            guard observedAt >= previous.observedAt else { return false }
+            if source == .hydration, previous.wasLive, observedAt == previous.observedAt { return false }
+        }
+        hookObservationSequence &+= 1
+        hookObservations[binding] = HookObservation(
+            observedAt: observedAt,
+            sequence: hookObservationSequence,
+            wasLive: source == .live || (previous?.observedAt == observedAt && previous?.wasLive == true),
+            claim: previous?.claim,
+            terminalHasMoved: previous?.terminalHasMoved == true
+        )
+        pruneHookObservations(keeping: binding)
+        return true
+    }
+
+    private func recordAppliedHookAddress(_ status: HooklinesinkerStatus, remoteHost: String?) {
+        guard let binding = status.bindingIdentity, var observation = hookObservations[binding] else { return }
+        if let previous = observation.claim,
+           previous.terminalType != status.resolvedTerminalType
+           || !Session.sameTerminalPane(previous.terminalID, status.terminalSessionID, type: previous.terminalType) {
+            observation.terminalHasMoved = true
+        }
+        observation.claim = HookAddressClaim(
+            rowID: status.rowID, terminalID: status.terminalSessionID,
+            terminalType: status.resolvedTerminalType, remoteHost: remoteHost.nonEmpty,
+            observedAt: observation.observedAt, wasLive: observation.wasLive
+        )
+        hookObservations[binding] = observation
+    }
+
+    private func pruneHookObservations(keeping binding: HookBindingIdentity) {
+        let excess = hookObservations.count - Self.retainedHookObservations
+        guard excess > 0 else { return }
+        let active = Set(sessions.compactMap(\.currentHookBinding)).union([binding])
+        let inactive = hookObservations.lazy.filter { !active.contains($0.key) }
+        if excess == 1 {
+            if let oldest = inactive.min(by: { $0.value.sequence < $1.value.sequence }) {
+                hookObservations.removeValue(forKey: oldest.key)
+            }
+        } else {
+            let oldest = inactive.sorted { $0.value.sequence < $1.value.sequence }
+            for (binding, _) in oldest.prefix(excess) { hookObservations.removeValue(forKey: binding) }
+        }
+    }
+
+    private func canClaimHookAddress(_ status: HooklinesinkerStatus, occupant: Session, source: StatusSource) -> Bool {
+        guard let binding = status.bindingIdentity, let current = occupant.currentHookBinding, current != binding,
+              let incoming = hookObservations[binding], let claim = hookObservations[current]?.claim,
+              claim.rowID == occupant.id, claim.remoteHost == status.remoteHost.nonEmpty else { return true }
+        return incoming.observedAt > claim.observedAt
+            || (incoming.observedAt == claim.observedAt && (source != .hydration || !claim.wasLive))
+    }
+
+    private func canDisplaceHookOccupant(_ occupant: Session, status: HooklinesinkerStatus,
+                                         source: StatusSource) -> Bool {
+        guard canClaimHookAddress(status, occupant: occupant, source: source),
+              occupant.remoteHost.nonEmpty == status.remoteHost.nonEmpty else { return false }
+        let transition = SessionIdentityTransition.resolve(
+            current: occupant.agentSessionIdentity, incoming: status.agentSessionIdentity,
+            event: status.event, source: source
+        )
+        if transition != .rejected { return true }
+        guard let current = occupant.currentHookBinding, let claim = hookObservations[current]?.claim,
+              let binding = status.bindingIdentity, let incoming = hookObservations[binding] else { return false }
+        return incoming.observedAt >= claim.observedAt
+    }
+
+    private func removeHookOccupant(_ occupant: Session) {
+        let preservesLiveFocus = focusedSessionID == occupant.id && liveFocus?.generation == focusGeneration
+            && liveFocus?.terminalType == occupant.terminalType
+        let fromCycle = isFocusFromCycle
+        removeSession(sessionID: occupant.id)
+        if preservesLiveFocus {
+            let pane = lastFocusedLocalPaneByTerminal[occupant.terminalType]
+                ?? occupant.liveHostPaneID ?? occupant.terminalSessionID
+            setFocusedSession(resolveFocusAddress(pane, terminalType: occupant.terminalType), fromCycle: fromCycle)
+            liveFocus = LiveFocus(generation: focusGeneration, terminalType: occupant.terminalType)
+        }
+    }
+
+    func prepareHookAddress(_ status: HooklinesinkerStatus, source: StatusSource) -> Bool {
+        let bound = session(forHookBinding: status.bindingIdentity)
+        if let occupant = sessions
+            .first(where: { $0.id == status.rowID && $0.scriptID != bound?.scriptID }) {
+            guard canClaimHookAddress(status, occupant: occupant, source: source) else { return false }
+            let previous = status.bindingIdentity.flatMap { hookObservations[$0]?.claim }
+            let isKnownMove = bound != nil || (previous != nil && previous?.rowID != status.rowID)
+            if isKnownMove {
+                guard source != .hydration, canDisplaceHookOccupant(occupant, status: status, source: source) else {
+                    return false
+                }
+                removeHookOccupant(occupant)
+            }
+        }
+        guard let bound, bound.id != status.rowID else { return true }
+        guard source != .hydration else { return false }
+        relocateHookSession(bound, to: status)
+        return true
+    }
+
+    private func relocateHookSession(_ session: Session, to status: HooklinesinkerStatus) {
+        guard let index = sessions.firstIndex(where: { $0.scriptID == session.scriptID }) else { return }
+        sessions[index].automationToken = UUID()
+        animationController.cancel(sessionID: session.id)
+        if activationTarget == session.id { endActivation() }
+
+        sessions[index].relocateTerminal(to: status)
+        let moved = sessions[index]
+        refreshScriptedWindowGroups()
+        reconcileNavigationAfterRelocation(previous: session, moved: moved)
+    }
+
+    func applySuppressedHookStatus(_ status: HooklinesinkerStatus, source: StatusSource) -> Bool {
+        guard let bound = session(forHookBinding: status.bindingIdentity),
+              prepareHookAddress(status, source: source),
+              let index = sessions.firstIndex(where: { $0.scriptID == bound.scriptID }) else { return false }
+        recordAppliedHookAddress(status, remoteHost: sessions[index].remoteHost)
+        sessions[index].hookUpdateToken = UUID()
+        return true
+    }
+
+    private func reconcileNavigationAfterRelocation(previous: Session, moved: Session) {
+        let oldID = previous.id
+        let newID = moved.id
+        if lastActiveSessionID == oldID { lastActiveSessionID = newID }
+        let reveal = monitorReveal
+        let suppression = hideSuppression?.generation == focusGeneration ? hideSuppression : nil
+        let liveTerminalType = liveFocus?.generation == focusGeneration ? liveFocus?.terminalType : nil
+        if focusedSessionID == oldID {
+            if liveTerminalType == nil, isFocusFromCycle {
+                recordCycleFocus(newID)
+            } else {
+                let type = liveTerminalType ?? previous.terminalType
+                let pane = liveTerminalType.flatMap { lastFocusedLocalPaneByTerminal[$0] }
+                    ?? previous.liveHostPaneID ?? previous.terminalSessionID
+                setFocusedSession(resolveFocusAddress(pane, terminalType: type), fromCycle: isFocusFromCycle)
+            }
+        } else if rememberedFocus?.id == oldID {
+            setFocusedSession(focusedSessionID, fromCycle: isFocusFromCycle)
+        }
+        if let liveTerminalType {
+            liveFocus = LiveFocus(generation: focusGeneration, terminalType: liveTerminalType)
+        }
+        reconcileFocus(forNewSession: moved)
+        if let suppression {
+            var ids = suppression.sessionIDs
+            if ids.remove(oldID) != nil { ids.insert(newID) }
+            hideSuppression = HideSuppression(generation: focusGeneration, sessionIDs: ids)
+        }
+        if let reveal, reveal.scriptID == moved.scriptID {
+            if session(for: reveal) != nil { return }
+            monitorReveal = nil
+        }
+        if let liveTerminalType, frontmostTerminalTypeProvider() == liveTerminalType,
+           focusedTrackedSession(in: liveTerminalType)?.scriptID == moved.scriptID {
+            monitorReveal = makeMonitorReveal(for: moved, source: .terminalFocus)
+        }
+    }
+
     @MainActor
     @discardableResult
     func addOrUpdateSession(
@@ -1521,15 +1745,17 @@ final class SessionManager {
         remoteHost: String? = nil,
         bindingID: String? = nil,
         source: StatusSource = .live,
-        detailsChange: DetailsChange? = nil
+        detailsChange: DetailsChange? = nil,
+        hookStatus: HooklinesinkerStatus? = nil
     ) -> Bool {
-        let compositeID = tmuxPane.map { "\(terminalSessionID):\($0)" } ?? terminalSessionID
+        let compositeID = Session.rowID(terminalSessionID: terminalSessionID, tmuxPane: tmuxPane,
+                                        terminalType: terminalType)
+        let incomingIdentity = AgentSessionIdentity(agent: agent, agentSessionID: agentSessionID)
 
         if let index = sessions.firstIndex(where: { $0.id == compositeID }) {
             let oldState = sessions[index].state
             let wasPrioritized = sessions[index].isPrioritized
 
-            let incomingIdentity = AgentSessionIdentity(agent: agent, agentSessionID: agentSessionID)
             let transition = updateAgentSessionIdentity(
                 at: index,
                 incoming: incomingIdentity,
@@ -1541,8 +1767,6 @@ final class SessionManager {
             if isReplacement { sessions[index].projectPath = projectPath }
             sessions[index].hookUpdateToken = UUID()
 
-            // Backburnered remote sessions still need a live pane for activation.
-            refreshBindingsRevealingHidden(at: index, event: event, bindingID: bindingID)
             sessions[index].details = detailsChange?.applied(to: sessions[index].details) ?? sessions[index].details
             sessions[index].recordBindingTurns(bindingID: bindingID, detailsChange: detailsChange)
 
@@ -1554,6 +1778,9 @@ final class SessionManager {
                 transcriptPath: transcriptPath,
                 remoteHost: remoteHost
             )
+            if let hookStatus { recordAppliedHookAddress(hookStatus, remoteHost: sessions[index].remoteHost) }
+            // Backburnered remote sessions still need a live pane for activation.
+            refreshBindings(at: index, event: event, bindingID: bindingID, incoming: incomingIdentity)
 
             applyIncomingState(sessionID: compositeID, state: state, event: event, source: source,
                                detailsChange: detailsChange, bindingID: bindingID, allowsAnimation: !isReplacement)
@@ -1574,9 +1801,6 @@ final class SessionManager {
                 terminalType: terminalType,
                 agent: agent,
                 projectPath: projectPath,
-                terminalTabName: nil,
-                terminalWindowName: nil,
-                customName: nil,
                 state: state,
                 startedAt: now
             )
@@ -1604,7 +1828,8 @@ final class SessionManager {
             session.turnCount = source == .live && Self.isNewTurn(old: nil, new: session.state, event: event) ? 1 : 0
             sessions.append(session)
             refreshScriptedWindowGroups()
-            refreshBindingsRevealingHidden(at: sessions.count - 1, event: event, bindingID: bindingID)
+            if let hookStatus { recordAppliedHookAddress(hookStatus, remoteHost: session.remoteHost) }
+            refreshBindings(at: sessions.count - 1, event: event, bindingID: bindingID, incoming: incomingIdentity)
             // Reconcile against the stored (now-bound) element, not the local copy, so a
             // focus event that arrived before this remote session existed can resolve.
             reconcileFocus(forNewSession: sessions[sessions.count - 1])
@@ -1628,7 +1853,7 @@ final class SessionManager {
             .kitty,
             "New kitty session \(session.terminalSessionID) created while kitty is frontmost, setting focus"
         )
-        updateFocusedSession(terminalSessionID: session.terminalSessionID)
+        updateFocusedSession(terminalSessionID: session.terminalFocusID)
     }
 
     /// Reconciles focus state for a session that was just appended. Focus events can
@@ -1642,19 +1867,17 @@ final class SessionManager {
                 liveFocus = LiveFocus(generation: focusGeneration, terminalType: liveTerminalType)
             }
         }
-        // A remote tmux session's live pane UUID matches neither terminalSessionID nor a
-        // suffix of it, so resolve it through the learned liveHostPaneID first.
-        if let focusedID = focusedSessionID, focusedID == session.liveHostPaneID {
-            setFocusedSession(session.id, fromCycle: isFocusFromCycle)
-        } else if let focusedID = focusedSessionID,
-                  focusedID != session.terminalSessionID,
-                  session.terminalSessionID.hasSuffix(":\(focusedID)") {
-            setFocusedSession(session.terminalSessionID, fromCycle: isFocusFromCycle)
+        guard liveTerminalType == nil || liveTerminalType == session.terminalType,
+              let focusedID = focusedSessionID else { return }
+        let livePaneKey = session.liveHostPaneID.map {
+            Session.rowID(terminalSessionID: $0, tmuxPane: nil, terminalType: session.terminalType)
         }
-
-        if let focusedID = focusedSessionID,
-           session.terminalSessionID == focusedID || session.id == focusedID
-           || session.terminalSessionID.hasSuffix(":\(focusedID)") {
+        if focusedID == livePaneKey {
+            setFocusedSession(session.id, fromCycle: isFocusFromCycle)
+        } else if session.matchesTerminalFocus(focusedID) && focusedID != session.id {
+            setFocusedSession(session.terminalFocusID, fromCycle: isFocusFromCycle)
+        }
+        if let focusedID = focusedSessionID, session.id == focusedID || session.matchesTerminalFocus(focusedID) {
             setFocusedSession(focusedID, fromCycle: isFocusFromCycle)
             cyclingState = cyclingEngine.syncStateToFocus(
                 sessions: sessions,
@@ -1713,15 +1936,18 @@ final class SessionManager {
 
     func updateSessionTerminalInfo(
         terminalSessionID: String,
+        terminalType: TerminalType,
         tabName: String?,
         windowName: String? = nil,
         paneIndex: Int,
         paneCount: Int
     ) {
+        guard !terminalSessionID.isEmpty else { return }
         let windowGroup = windowName ?? Self.unknownWindowGroup
         var changedWindowGroup = false
-        // Update all sessions sharing this iTerm2 session (multiple tmux panes may share one)
-        for index in sessions.indices where sessions[index].terminalSessionID == terminalSessionID {
+        // Multiple tmux panes share the outer terminal's metadata.
+        for index in sessions.indices where sessions[index].terminalType == terminalType
+            && Session.matchesTerminalID(sessions[index].terminalSessionID, reportedID: terminalSessionID) {
             changedWindowGroup = changedWindowGroup || Self.windowGroupKey(for: sessions[index]) != windowGroup
             sessions[index].terminalTabName = tabName
             sessions[index].terminalWindowName = windowName
@@ -1732,46 +1958,59 @@ final class SessionManager {
     }
 
     func renameSession(terminalSessionID: String, customName: String?) {
-        guard let index = sessions.firstIndex(where: { $0.id == terminalSessionID }) else { return }
+        guard let session = sessions.first(where: { $0.id == terminalSessionID }) else { return }
+        renameSession(for: session, customName: customName)
+    }
+
+    func sessionForEditor(_ target: Session) -> Session? {
+        guard let index = rowIndexForIdentity(target.scriptID) else { return nil }
+        let current = sessions[index]
+        guard target.noteKey == nil || current.noteKey == target.noteKey else { return nil }
+        return current
+    }
+
+    private func rowIndexForIdentity(_ scriptID: UUID) -> Int? {
+        sessions.firstIndex { $0.scriptID == scriptID || $0.provisionalScriptID == scriptID }
+    }
+
+    @discardableResult
+    func renameSession(for target: Session, customName: String?) -> Bool {
+        let index = rowIndexForIdentity(target.scriptID)
         let normalized = SessionNoteStore.normalize(customName)
-        sessions[index].customName = normalized
-        guard let key = sessions[index].noteKey else { return }
-        nameStore.setName(normalized, for: key)
-        for matchingIndex in sessions.indices where sessions[matchingIndex].noteKey == key {
-            sessions[matchingIndex].customName = normalized
+        if let key = target.noteKey ?? index.flatMap({ sessions[$0].noteKey }) {
+            nameStore.setName(normalized, for: key)
+            for index in sessions.indices where sessions[index].noteKey == key {
+                sessions[index].customName = normalized
+            }
+            return true
         }
+        guard let index else { return false }
+        sessions[index].customName = normalized
+        return true
     }
 
     @discardableResult
     func updateNote(for target: Session, note: String?) -> Bool {
+        let index = rowIndexForIdentity(target.scriptID)
         let normalized = SessionNoteStore.normalize(note)
-
-        if let key = target.noteKey {
+        if let key = target.noteKey ?? index.flatMap({ sessions[$0].noteKey }) {
             noteStore.setNote(normalized, for: key)
             for index in sessions.indices where sessions[index].noteKey == key {
                 sessions[index].note = normalized
             }
             return true
         }
-
-        guard let index = sessions.firstIndex(where: {
-            $0.id == target.id && $0.agent == target.agent
-        }) else { return false }
-
+        guard let index else { return false }
         sessions[index].note = normalized
-        if let key = sessions[index].noteKey {
-            noteStore.setNote(normalized, for: key)
-            for matchingIndex in sessions.indices where sessions[matchingIndex].noteKey == key {
-                sessions[matchingIndex].note = normalized
-            }
-        }
         return true
     }
 
-    func removeSessionsByTerminalID(_ terminalSessionID: String, now: Date = Date()) {
+    func removeSessionsByTerminalID(_ terminalSessionID: String, terminalType: TerminalType,
+                                    now: Date = Date()) {
         guard !terminalSessionID.isEmpty else { return }
         let matching = sessions.filter {
-            Session.matchesTerminalID($0.terminalSessionID, reportedID: terminalSessionID)
+            $0.terminalType == terminalType
+                && Session.matchesTerminalID($0.terminalSessionID, reportedID: terminalSessionID)
         }
         guard !matching.isEmpty else { return }
         for session in matching {
@@ -1786,10 +2025,12 @@ final class SessionManager {
 
     private func removeSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
         let wasActivationTarget = activationTarget == sessionID
+        let removedRow = sessions.first(where: { $0.id == sessionID })
         if wasActivationTarget { endActivation() }
         animationController.cancel(sessionID: sessionID)
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             let session = sessions[index]
+            if lastNotificationTarget?.token == session.notificationToken { lastNotificationTarget = nil }
             let isBusy = session.state == .working || session.state == .compacting
             if isBusy {
                 closeOpenBusyStretch(at: index, through: now, creditedOn: now)
@@ -1803,7 +2044,7 @@ final class SessionManager {
         }
         if focusedSessionID == sessionID {
             setFocusedSession(cycleOriginToRestore(
-                removedSessionID: sessionID,
+                removedRow: removedRow,
                 wasActivationTarget: wasActivationTarget
             ), fromCycle: isFocusFromCycle)
         } else if rememberedFocus?.id == sessionID {
@@ -1811,9 +2052,6 @@ final class SessionManager {
         }
         if lastActiveSessionID == sessionID {
             lastActiveSessionID = nil
-        }
-        if lastNotificationTarget?.sessionID == sessionID {
-            lastNotificationTarget = nil
         }
     }
 
@@ -1824,10 +2062,13 @@ final class SessionManager {
 
     private func dismissSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
         if let session = sessions.first(where: { $0.id == sessionID }) {
-            hiddenBindings.hide(session.hooklinesinkerBindingIDs, at: now)
+            let otherLiveBindings = Set(sessions.filter { $0.scriptID != session.scriptID }
+                .compactMap { $0.currentHookBinding?.id })
+            let bindings = session.hooklinesinkerBindingIDs.subtracting(otherLiveBindings)
+            hiddenBindings.hide(bindings, at: now)
             logInfo(
                 .session,
-                "Session dismissed: \(session.displayName); hiding \(session.hooklinesinkerBindingIDs.count) binding(s) until they report activity"
+                "Session dismissed: \(session.displayName); hiding \(bindings.count) binding(s) until they report activity"
             )
         }
         removeSession(sessionID: sessionID, now: now, refreshWindowGroups: refreshWindowGroups)
@@ -1848,6 +2089,8 @@ final class SessionManager {
         commitInProgressBusyTime(now: now)
         sessions.forEach { animationController.cancel(sessionID: $0.id) }
         sessions = []
+        hookObservations.removeAll()
+        hookObservationSequence = 0
         scriptedWindowGroupOrder = nil
         setFocusedSession(nil)
         liveFocus = nil
@@ -1868,13 +2111,16 @@ final class SessionManager {
     }
 
     // The activator retries a stale cycle target; it must advance from the cycle's origin, not from no focus.
-    private func cycleOriginToRestore(removedSessionID: String, wasActivationTarget: Bool) -> String? {
-        guard wasActivationTarget,
-              let step = lastCycleStep, step.targetID == removedSessionID,
-              let originID = step.originID,
-              sessions.contains(where: { $0.id == originID || $0.terminalSessionID == originID })
-        else { return nil }
-        return originID
+    private func cycleOriginToRestore(removedRow: Session?, wasActivationTarget: Bool) -> String? {
+        guard wasActivationTarget, let step = lastCycleStep, let removedRow,
+              removedRow.scriptID == step.targetID || removedRow.provisionalScriptID == step.targetID,
+              let originID = step.originID, let index = rowIndexForIdentity(originID) else { return nil }
+        return sessions[index].id
+    }
+
+    private func scriptIDForFocus(_ focusID: String?) -> UUID? {
+        guard let focusID else { return nil }
+        return (sessions.first { $0.id == focusID } ?? sessions.first { $0.matchesTerminalFocus(focusID) })?.scriptID
     }
 
     /// Resolve the effective focus ID for cycling, consuming `lastActiveSessionID` as an anchor.
@@ -1904,7 +2150,7 @@ final class SessionManager {
             let returnTarget: Session? = if let focused, focused.isCycleEligible {
                 focused
             } else {
-                sessions.first { $0.isCycleEligible && ($0.id == focusedID || $0.terminalSessionID == focusedID) }
+                sessions.first { $0.isCycleEligible && ($0.id == focusedID || $0.terminalFocusID == focusedID) }
             }
             if let session = returnTarget {
                 logDebug(
@@ -1944,7 +2190,7 @@ final class SessionManager {
         )
 
         let startsAtHead = queueOrderMode.reordersQueue && sessions.contains {
-            ($0.id == effectiveFocusID || $0.terminalSessionID == paneFocusID)
+            ($0.id == effectiveFocusID || $0.terminalFocusID == paneFocusID)
                 && SectionType(from: $0.state) == .working
         }
         let result = cyclingEngine.cycleForward(
@@ -1962,9 +2208,10 @@ final class SessionManager {
 
         if let target = result.targetSession {
             recordCycleFocus(target.id)
-            lastCycleStep = (target.id, effectiveFocusID)
-            lastForwardCycle = if let effectiveFocusID, effectiveFocusID != target.id {
-                (target.id, effectiveFocusID, now)
+            let originID = scriptIDForFocus(effectiveFocusID)
+            lastCycleStep = (target.scriptID, originID)
+            lastForwardCycle = if let originID, originID != target.scriptID {
+                (target.scriptID, originID, now)
             } else {
                 nil
             }
@@ -1979,13 +2226,13 @@ final class SessionManager {
         guard let step = lastForwardCycle else { return nil }
         defer { lastForwardCycle = nil }
         guard now.timeIntervalSince(step.at) <= Self.cycleBackUndoWindow,
-              rememberedFocusID == step.targetID,
-              let origin = sessions.first(where: {
-                  $0.id == step.originID || $0.terminalSessionID == step.originID
-              }),
-              !origin.isHidden, origin.state != .backburner else { return nil }
+              let targetIndex = rowIndexForIdentity(step.targetID),
+              scriptIDForFocus(rememberedFocusID) == sessions[targetIndex].scriptID,
+              let originIndex = rowIndexForIdentity(step.originID) else { return nil }
+        let origin = sessions[originIndex]
+        guard !origin.isHidden, origin.state != .backburner else { return nil }
         lastActiveSessionID = nil
-        lastCycleStep = (origin.id, step.targetID)
+        lastCycleStep = (origin.scriptID, sessions[targetIndex].scriptID)
         recordCycleFocus(origin.id)
         cyclingState = cyclingEngine.syncStateToFocus(
             sessions: sessions,
@@ -2024,7 +2271,7 @@ final class SessionManager {
 
         if let target = result.targetSession {
             recordCycleFocus(target.id)
-            lastCycleStep = (target.id, effectiveFocusID)
+            lastCycleStep = (target.scriptID, scriptIDForFocus(effectiveFocusID))
         }
         return result.targetSession
     }

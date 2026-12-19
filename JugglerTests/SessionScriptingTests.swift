@@ -319,11 +319,23 @@ struct SessionScriptingTests {
         #expect(manager.orderedVisibleSessions().map(\.id) == ["z2", "z1", "a"])
 
         receive(manager, "new")
-        manager.updateSessionTerminalInfo(terminalSessionID: "new", tabName: nil, windowName: "Able",
-                                          paneIndex: 0, paneCount: 1)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "new",
+            terminalType: .iterm2,
+            tabName: nil,
+            windowName: "Able",
+            paneIndex: 0,
+            paneCount: 1
+        )
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Zulu", "Alpha", "Able"])
-        manager.updateSessionTerminalInfo(terminalSessionID: "z1", tabName: nil, windowName: "Beta",
-                                          paneIndex: 0, paneCount: 1)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "z1",
+            terminalType: .iterm2,
+            tabName: nil,
+            windowName: "Beta",
+            paneIndex: 0,
+            paneCount: 1
+        )
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Zulu", "Alpha", "Able", "Beta"])
 
         UserDefaults.standard.set(QueueOrderMode.static.rawValue, forKey: AppStorageKeys.queueOrderMode)
@@ -347,11 +359,23 @@ struct SessionScriptingTests {
             manager.removeSession(sessionID: "a")
         }
         receive(manager, "z")
-        manager.updateSessionTerminalInfo(terminalSessionID: "z", tabName: nil, windowName: "Zulu",
-                                          paneIndex: 0, paneCount: 1)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "z",
+            terminalType: .iterm2,
+            tabName: nil,
+            windowName: "Zulu",
+            paneIndex: 0,
+            paneCount: 1
+        )
         receive(manager, "a")
-        manager.updateSessionTerminalInfo(terminalSessionID: "a", tabName: nil, windowName: "Alpha",
-                                          paneIndex: 0, paneCount: 1)
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "a",
+            terminalType: .iterm2,
+            tabName: nil,
+            windowName: "Alpha",
+            paneIndex: 0,
+            paneCount: 1
+        )
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Zulu"])
     }
 
@@ -962,13 +986,13 @@ struct SessionScriptingTests {
         receive(manager, "b")
         receive(manager, "z")
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "a", tabName: nil, windowName: "Alpha", paneIndex: 0, paneCount: 1
+            terminalSessionID: "a", terminalType: .iterm2, tabName: nil, windowName: "Alpha", paneIndex: 0, paneCount: 1
         )
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "b", tabName: nil, windowName: "Beta", paneIndex: 0, paneCount: 1
+            terminalSessionID: "b", terminalType: .iterm2, tabName: nil, windowName: "Beta", paneIndex: 0, paneCount: 1
         )
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "z", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+            terminalSessionID: "z", terminalType: .iterm2, tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
         )
         try order(["z", "a", "b"], in: manager)
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Zulu", "Alpha", "Beta"])
@@ -994,7 +1018,7 @@ struct SessionScriptingTests {
 
         receive(manager, "z2")
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "z2", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+            terminalSessionID: "z2", terminalType: .iterm2, tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
         )
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Beta", "Zulu"])
 
@@ -1003,10 +1027,11 @@ struct SessionScriptingTests {
         receive(manager, "z3")
         receive(manager, "a2")
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "z3", tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
+            terminalSessionID: "z3", terminalType: .iterm2, tabName: nil, windowName: "Zulu", paneIndex: 0, paneCount: 1
         )
         manager.updateSessionTerminalInfo(
-            terminalSessionID: "a2", tabName: nil, windowName: "Alpha", paneIndex: 0, paneCount: 1
+            terminalSessionID: "a2", terminalType: .iterm2, tabName: nil, windowName: "Alpha", paneIndex: 0,
+            paneCount: 1
         )
         #expect(manager.sessionsByWindowGroup().map(\.key) == ["Alpha", "Zulu"])
     }
