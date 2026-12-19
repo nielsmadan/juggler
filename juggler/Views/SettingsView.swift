@@ -1275,8 +1275,7 @@ struct SSHSettingsView: View {
                 stepBlock(
                     number: 2,
                     title: "Enable terminal identity forwarding",
-                    description:
-                    "Juggler needs the remote shell to carry its local terminal's window ID, "
+                    description: "Juggler needs the remote shell to carry its local terminal's window ID, "
                         + "otherwise clicking or cycling to the session can't focus the right tab.\n\n"
                         + "Kitty: use `kitten ssh` instead of `ssh` — it forwards the ID "
                         + "automatically, no remote changes needed.\n\n"
@@ -1292,8 +1291,7 @@ struct SSHSettingsView: View {
                 stepBlock(
                     number: 3,
                     title: "Install the Juggler hook on the remote machine",
-                    description:
-                    "SSH to the remote and run this once per host. It downloads a "
+                    description: "SSH to the remote and run this once per host. It downloads a "
                         + "checksum-verified hooklinesinker release for the remote's "
                         + "architecture, points it back at this Juggler through the tunnel, and "
                         + "installs hooks for whichever agents are there (Claude Code, Codex, "
@@ -1306,8 +1304,7 @@ struct SSHSettingsView: View {
                 stepBlock(
                     number: 4,
                     title: "Verify",
-                    description:
-                    "Open a new SSH session, run your agent, and it should appear in Juggler's "
+                    description: "Open a new SSH session, run your agent, and it should appear in Juggler's "
                         + "session list within a second. Remote sessions are tagged with an SSH "
                         + "badge showing user@host on hover.",
                     code: nil
