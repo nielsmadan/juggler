@@ -125,12 +125,17 @@ enum MenuBarLayout {
 }
 
 enum SettingsLayout {
-    static let windowMaxInitialHeight: CGFloat = 760
-    static let screenMargin: CGFloat = 40
+    static let minimumContentSize = CGSize(width: 480, height: 400)
+    private static let defaultContentSize = CGSize(width: 720, height: 600)
+    private static let screenMargin: CGFloat = 40
 
-    static func initialContentHeight(fitting: CGFloat, screenVisibleHeight: CGFloat?) -> CGFloat {
-        let available = screenVisibleHeight.map { $0 - screenMargin } ?? .infinity
-        return min(fitting, windowMaxInitialHeight, available)
+    static func initialContentSize(screenVisibleSize: CGSize?) -> CGSize {
+        guard let screenVisibleSize else { return defaultContentSize }
+        let availableHeight = screenVisibleSize.height - screenMargin
+        return CGSize(
+            width: min(defaultContentSize.width, max(minimumContentSize.width, screenVisibleSize.width)),
+            height: min(defaultContentSize.height, max(minimumContentSize.height, availableHeight))
+        )
     }
 }
 

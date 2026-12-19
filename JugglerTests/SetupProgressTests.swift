@@ -35,19 +35,23 @@ struct SetupProgressTests {
         #expect(KittySetupController.canTestConnection(noWatcher) == false)
     }
 
-    @Test func settingsOpenAtContentHeightWhenItFits() {
-        #expect(SettingsLayout.initialContentHeight(fitting: 500, screenVisibleHeight: 900) == 500)
+    @Test func settingsSizeDoesNotGrowWithTheDisplay() {
+        let size = SettingsLayout.initialContentSize(screenVisibleSize: CGSize(width: 1280, height: 800))
+        #expect(SettingsLayout.initialContentSize(screenVisibleSize: CGSize(width: 2560, height: 1440)) == size)
     }
 
-    @Test func settingsHeightIsCappedForTallContent() {
-        #expect(SettingsLayout.initialContentHeight(fitting: 1318, screenVisibleHeight: 1400) == 760)
+    @Test func settingsFitSmallerDisplays() {
+        let size = SettingsLayout.initialContentSize(screenVisibleSize: CGSize(width: 680, height: 560))
+        #expect(size == CGSize(width: 680, height: 520))
     }
 
-    @Test func settingsHeightFitsAShortScreen() {
-        #expect(SettingsLayout.initialContentHeight(fitting: 1318, screenVisibleHeight: 600) == 560)
+    @Test func settingsKeepTheirMinimumContentSize() {
+        let size = SettingsLayout.initialContentSize(screenVisibleSize: CGSize(width: 440, height: 380))
+        #expect(size == SettingsLayout.minimumContentSize)
     }
 
-    @Test func settingsHeightIgnoresAMissingScreen() {
-        #expect(SettingsLayout.initialContentHeight(fitting: 700, screenVisibleHeight: nil) == 700)
+    @Test func settingsWithoutAScreenUseTheirDefaultSize() {
+        let size = SettingsLayout.initialContentSize(screenVisibleSize: CGSize(width: 1280, height: 800))
+        #expect(SettingsLayout.initialContentSize(screenVisibleSize: nil) == size)
     }
 }

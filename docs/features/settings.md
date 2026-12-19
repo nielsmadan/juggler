@@ -1,6 +1,8 @@
 # Settings
 
-The Settings window is organized into tabs, each covering a distinct configuration area. The popover gear, the status-item menu and App menu > Settings… (⌘,) all open the same window. It opens at most 760 pt tall and no taller than the screen, and can be resized.
+The Settings window is organized into tabs, each covering a distinct configuration area. The popover gear,
+the status-item menu and App menu > Settings… (⌘,) all open the same window. Settings opens at its own
+default size, adjusted for smaller displays. It can be resized without changing the Session Monitor.
 
 ## General
 

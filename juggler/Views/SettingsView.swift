@@ -43,7 +43,10 @@ struct SettingsView: View {
                     Label("Logs", systemImage: "doc.text")
                 }
         }
-        .frame(minWidth: 480, minHeight: 400)
+        .frame(
+            minWidth: SettingsLayout.minimumContentSize.width,
+            minHeight: SettingsLayout.minimumContentSize.height
+        )
     }
 }
 
@@ -1207,7 +1210,7 @@ private struct SSHSettingsSheet: View {
 
             SSHSettingsView()
         }
-        .frame(minWidth: 560, minHeight: 640, idealHeight: 760)
+        .frame(minWidth: 560, minHeight: 400, idealHeight: 540)
     }
 }
 

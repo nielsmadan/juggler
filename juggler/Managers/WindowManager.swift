@@ -104,20 +104,15 @@ final class WindowManager: NSObject {
                 rootView: SettingsView()
                     .environment(SessionManager.shared)
             )
-            let fittingSize = hostingController.view.fittingSize
             hostingController.sizingOptions = .minSize
 
             let window = NSWindow(contentViewController: hostingController)
             window.title = "Settings"
             window.styleMask = [.titled, .closable, .resizable]
+            window.tabbingMode = .disallowed
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(
-                width: fittingSize.width,
-                height: SettingsLayout.initialContentHeight(
-                    fitting: fittingSize.height,
-                    screenVisibleHeight: NSScreen.main?.visibleFrame.height
-                )
-            ))
+            let contentSize = SettingsLayout.initialContentSize(screenVisibleSize: NSScreen.main?.visibleFrame.size)
+            window.setContentSize(contentSize)
             window.center()
             settingsWindow = window
         }
