@@ -20,11 +20,12 @@ Accept the caller's resolved files and diff, an explicit target, or these scope 
 | None         | Files discussed in this conversation; ask for a target if there are none             |
 | `--staged`   | `git diff --cached`                                                                  |
 | `--changed`  | `git diff` (unstaged tracked changes)                                                |
-| `--unpushed` | Local commits in `@{upstream}..HEAD`; review their combined diff from the merge base |
+| `--unpushed` | `git diff '@{u}...HEAD'`                                                               |
 | `--all`      | SwiftUI views/scenes and their UI resources throughout the project                   |
 
-If the upstream or local commit range is absent, report an empty/unresolvable scope. Skip generated
-and vendored sources. For diff scopes, report issues introduced or exposed by the change; read
+--8<-- "review-scope-unpushed.md"
+
+Skip generated and vendored sources. For diff scopes, report issues introduced or exposed by the change; read
 surrounding code and consumers as evidence. Include changed UI resources with their consuming views.
 
 `review-swift` owns types, errors, concurrency, ARC, property-wrapper ownership, observation,
