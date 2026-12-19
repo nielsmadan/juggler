@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.16.0 - 2026-12-19
+
+### Features
+
+- Let scripts reorder and backburner sessions
+- Extend scripting API with session actions and controls
+
+### Fixes
+
+- Give Settings its own window size
+- Follow sessions across tmux reattachments
+- Update hooklinesinker to 1.8.0
+
 ## 1.15.0 - 2026-12-15
 
 ### Features
