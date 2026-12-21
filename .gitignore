@@ -47,3 +47,5 @@ docs/superpowers
 /.agents/skills/review-swiftui/
 /.claude/skills/macos-vm/
 /.agents/skills/macos-vm/
+/.claude/skills/design-workbench/
+/.agents/skills/design-workbench/

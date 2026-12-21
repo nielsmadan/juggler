@@ -11,4 +11,4 @@ harnesses = ["claude"]
 render = false
 
 [kit.macos]
-vendored = "sha256:fb90a12fabb6f6514c9131b29ab7224413e323ccc8a635872129ed1b11adea76"
+vendored = "sha256:0309d88facbd7400a287f8a55001b6cba245de28c6f552ec89013c58baa33ad9"
