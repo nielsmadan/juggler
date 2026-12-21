@@ -56,6 +56,9 @@ commands, pins, development builds and release rehearsals:
 
 Folder roles and entry points: [docs/tech/overview.md](docs/tech/overview.md#components).
 
+For every new feature, consider whether it should also be exposed through Juggler's local scripting API.
+Update the API, tests and [scripting documentation](docs/tech/scripting.md) when appropriate.
+
 **Menu bar app quirks:**
 - Status item and popover are `NSStatusItem` + `NSPopover` (`StatusBarManager`), not SwiftUI `MenuBarExtra`.
 - Only `WindowManager` changes the activation policy (`.regular` shows the Dock icon,
