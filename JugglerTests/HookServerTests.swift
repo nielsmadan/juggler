@@ -3031,6 +3031,65 @@ struct HookServerBindingRelocationTests {
         #expect(Set(manager.sessions.map(\.id)) == ["\(oldTerminal):%0", "\(newTerminal):%0"])
         await server.stop()
     }
+
+    private actor SelectiveITerm2InfoBridge: TerminalBridge {
+        let liveSessionIDs: Set<String>
+        init(liveSessionIDs: Set<String>) { self.liveSessionIDs = liveSessionIDs }
+        func start() async throws {}
+        func stop() async {}
+        func activate(sessionID _: String) async throws {}
+        func highlight(sessionID _: String, tabConfig _: HighlightConfig?,
+                       paneConfig _: HighlightConfig?) async throws {}
+        func getSessionInfo(sessionID: String) async throws -> TerminalSessionInfo? {
+            guard liveSessionIDs.contains(sessionID) else { return nil }
+            return TerminalSessionInfo(
+                id: sessionID,
+                tabName: "Studio",
+                windowName: "Main",
+                tabIndex: 0,
+                paneIndex: 0,
+                paneCount: 1,
+                isActive: false
+            )
+        }
+    }
+
+    @Test func remoteITerm2TmuxBindsToVerifiedLivePaneAndFallsBackWhenStale() async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.updateFocusedSession(terminalSessionID: "ANTIGRAVITY-PANE", focusTerminalType: .iterm2)
+
+        let liveTerminal = "w0t7p2:LIVE-STUDIO-PANE"
+        let staleTerminal = "w4t1p0:STALE-STUDIO-PANE"
+        let registry = TerminalBridgeRegistry()
+        await registry.register(SelectiveITerm2InfoBridge(liveSessionIDs: [liveTerminal]), for: .iterm2)
+        let server = HookServer(
+            sessionManager: manager,
+            terminalBridgeRegistry: registry,
+            notificationSink: { _, _ in }
+        )
+        await server.iterm2DaemonDidBecomeReady()
+
+        await server.handleStatusForTesting(status(liveTerminal, at: 0, binding: "live-b", conversation: "live-c"))
+        await server.handleStatusForTesting(status(staleTerminal, at: 0, binding: "stale-b", conversation: "stale-c"))
+        await server.waitForTerminalRefreshes()
+
+        let liveRow = try #require(manager.sessions.first { $0.terminalSessionID == liveTerminal })
+        let staleRow = try #require(manager.sessions.first { $0.terminalSessionID == staleTerminal })
+        #expect(liveRow.liveHostPaneID == liveTerminal)
+        #expect(staleRow.liveHostPaneID == "ANTIGRAVITY-PANE")
+
+        await server.handleStatusForTesting(status(
+            liveTerminal,
+            at: 1,
+            binding: "live-b",
+            conversation: "live-c",
+            event: "UserPromptSubmit",
+            phase: "working"
+        ))
+        #expect(manager.sessions.first { $0.terminalSessionID == liveTerminal }?.liveHostPaneID == liveTerminal)
+        await server.stop()
+    }
 }
 
 @Suite("HookServer — notifications", .serialized)

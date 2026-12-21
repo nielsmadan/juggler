@@ -119,7 +119,7 @@ struct Session: Identifiable, Codable, Equatable {
     var transcriptPath: String?
     var remoteHost: String?
 
-    // Live local pane handle for remote tmux, learned from focus or a relocated hook binding.
+    // Live local pane handle for remote tmux, learned from focus, live iTerm2 verification, or a relocated binding.
     var liveHostPaneID: String?
 
     var disposition = SessionDisposition.empty
@@ -152,7 +152,16 @@ struct Session: Identifiable, Codable, Equatable {
     var hooklinesinkerBindingIDs: Set<String> = []
     private(set) var currentHookBinding: HookBindingIdentity?
     private(set) var hasMovedHookTerminal = false
+    private(set) var hasVerifiedLiveTerminal = false
     var bindingTurnObservations: [String: BindingTurnObservation] = [:]
+
+    var needsLiveHostPaneBinding: Bool {
+        remoteHost?.isEmpty == false && tmuxPane != nil
+    }
+
+    var trustsReportedTerminalID: Bool {
+        hasMovedHookTerminal || hasVerifiedLiveTerminal
+    }
 
     var details = SessionDetails()
     var turnCount: Int = 0
@@ -365,6 +374,13 @@ extension Session {
         return binding == currentHookBinding
     }
 
+    mutating func confirmLiveTerminalPane() {
+        hasVerifiedLiveTerminal = true
+        if needsLiveHostPaneBinding {
+            liveHostPaneID = terminalSessionID
+        }
+    }
+
     mutating func relocateTerminal(to status: HooklinesinkerStatus) {
         let terminalChanged = terminalType != status.resolvedTerminalType
             || !Self.sameTerminalPane(terminalSessionID, status.terminalSessionID, type: terminalType)
@@ -378,8 +394,11 @@ extension Session {
         terminalWindowName = nil
         paneIndex = 0
         paneCount = 1
-        if terminalChanged { hasMovedHookTerminal = true }
-        if remoteHost == nil || tmuxPane == nil {
+        if terminalChanged {
+            hasMovedHookTerminal = true
+            hasVerifiedLiveTerminal = false
+        }
+        if !needsLiveHostPaneBinding {
             liveHostPaneID = nil
         } else if terminalChanged {
             liveHostPaneID = terminalSessionID

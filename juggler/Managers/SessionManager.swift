@@ -1296,12 +1296,12 @@ final class SessionManager {
         return current ?? uuid
     }
 
-    /// A reported terminal move takes precedence over focus-based guesses for inherited IDs.
+    /// A verified live local pane or reported terminal move takes precedence over focus-based guesses.
     @MainActor
     private func applyLiveHostPaneBinding(at index: Int, event: String?) {
         let session = sessions[index]
-        let needsBinding = (session.remoteHost?.isEmpty == false) && (session.tmuxPane != nil)
-        let newBinding = if needsBinding, session.hasMovedHookTerminal {
+        let needsBinding = session.needsLiveHostPaneBinding
+        let newBinding = if needsBinding, session.trustsReportedTerminalID {
             session.terminalSessionID
         } else {
             Self.resolveLiveHostPaneBinding(
@@ -2341,6 +2341,7 @@ final class SessionManager {
         guard !terminalSessionID.isEmpty else { return }
         let windowGroup = windowName ?? Self.unknownWindowGroup
         var changedWindowGroup = false
+        var changedLiveHostPane = false
         // Multiple tmux panes share the outer terminal's metadata.
         for index in sessions.indices where sessions[index].terminalType == terminalType
             && Session.matchesTerminalID(sessions[index].terminalSessionID, reportedID: terminalSessionID) {
@@ -2349,8 +2350,50 @@ final class SessionManager {
             sessions[index].terminalWindowName = windowName
             sessions[index].paneIndex = paneIndex
             sessions[index].paneCount = paneCount
+            if terminalType == .iterm2 {
+                let previousLivePane = sessions[index].liveHostPaneID
+                sessions[index].confirmLiveTerminalPane()
+                let updatedLivePane = sessions[index].liveHostPaneID
+                let paneChanged = switch (previousLivePane, updatedLivePane) {
+                case (nil, nil):
+                    false
+                case let (previous?, updated?):
+                    !Session.sameTerminalPane(previous, updated, type: terminalType)
+                default:
+                    true
+                }
+                if paneChanged {
+                    changedLiveHostPane = true
+                }
+            }
         }
         if changedWindowGroup { refreshScriptedWindowGroups() }
+        if changedLiveHostPane { reconcileFocusAfterLiveHostPaneUpdate(for: terminalType) }
+    }
+
+    @MainActor
+    private func reconcileFocusAfterLiveHostPaneUpdate(for terminalType: TerminalType) {
+        guard activationTarget == nil,
+              liveFocus?.generation == focusGeneration,
+              liveFocus?.terminalType == terminalType,
+              let pane = lastFocusedLocalPaneByTerminal[terminalType]
+        else { return }
+        let resolved = resolveFocusAddress(pane, terminalType: terminalType)
+        guard resolved != focusedSessionID else { return }
+        let suppression = hideSuppression?.generation == focusGeneration ? hideSuppression : nil
+        setFocusedSession(resolved, fromCycle: isFocusFromCycle)
+        liveFocus = LiveFocus(generation: focusGeneration, terminalType: terminalType)
+        if let suppression {
+            hideSuppression = HideSuppression(generation: focusGeneration, sessionIDs: suppression.sessionIDs)
+        }
+        clearUnfocusedHiddenAnchor()
+        cyclingState = cyclingEngine.syncStateToFocus(
+            sessions: sessions,
+            focusedSessionID: rememberedFocusID,
+            state: cyclingState
+        )
+        let foregroundTerminal = frontmostTerminalTypeProvider() == terminalType ? terminalType : nil
+        updateMonitorRevealFromFocus(foregroundTerminal: foregroundTerminal)
     }
 
     func renameSession(terminalSessionID: String, customName: String?) {

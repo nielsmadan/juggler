@@ -132,8 +132,10 @@ Re-keying preserves the row's scripting UUID, queue entry, conversation fields a
 change still drives the usual state and disposition transitions. Terminal metadata is refreshed for
 the new address. A moved remote binding uses its newly reported terminal ID for activation,
 including when the row was removed during detachment and then recreated.
-The focus-based host-pane fallback remains available until the producer reports a changed terminal
-for that binding. Hooklinesinker's protocol does not identify the source of the terminal address.
+The focus-based host-pane fallback remains available until the local iTerm2 bridge confirms the
+reported pane exists or the producer reports a changed terminal for that binding. Once confirmed
+locally, the reported iTerm2 pane ID overrides any focus-based guess and is not clobbered by later
+prompt-submit events. Hooklinesinker's protocol does not identify the source of the terminal address.
 A binding has one reported activation address even when several tmux clients are attached.
 
 `recordHookObservation` advances the latest observed time for each binding before address admission.

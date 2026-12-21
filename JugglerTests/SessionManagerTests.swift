@@ -2309,6 +2309,95 @@ struct SessionManagerTests {
         #expect(manager.focusedTrackedSession == nil)
     }
 
+    @MainActor
+    @Test func updateSessionTerminalInfo_remoteITerm2Tmux_overridesFocusGuessAndResistsPromptSubmitRebind() {
+        let manager = SessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.updateFocusedSession(terminalSessionID: "OTHER-PANE", focusTerminalType: .iterm2)
+
+        manager.addOrUpdateSession(
+            agentSessionID: "c1", terminalSessionID: "w0t7p2:REAL-PANE",
+            tmuxPane: "%54", projectPath: "/test", state: .idle,
+            event: "Stop", remoteHost: "user@studio"
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "OTHER-PANE")
+        #expect(manager.focusedSessionID == "w0t7p2:REAL-PANE:%54")
+
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "w0t7p2:REAL-PANE",
+            terminalType: .iterm2,
+            tabName: "Studio",
+            windowName: "Main",
+            paneIndex: 2,
+            paneCount: 3
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "w0t7p2:REAL-PANE")
+        #expect(manager.focusedSessionID == "OTHER-PANE")
+
+        manager.addOrUpdateSession(
+            agentSessionID: "c1", terminalSessionID: "w0t7p2:REAL-PANE",
+            tmuxPane: "%54", projectPath: "/test", state: .working,
+            event: "UserPromptSubmit", remoteHost: "user@studio"
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "w0t7p2:REAL-PANE")
+    }
+
+    @MainActor
+    @Test func updateSessionTerminalInfo_remoteITerm2Tmux_sameBareUUIDDoesNotChurnFocusOrHideSuppression() {
+        let manager = SessionManager()
+        manager.frontmostTerminalTypeProvider = { .iterm2 }
+        manager.isTerminalAppActive = true
+        manager.updateFocusedSession(terminalSessionID: "REAL-PANE", focusTerminalType: .iterm2)
+
+        manager.addOrUpdateSession(
+            agentSessionID: "c1", terminalSessionID: "w0t7p2:REAL-PANE",
+            tmuxPane: "%54", projectPath: "/test", state: .idle,
+            event: "Stop", remoteHost: "user@studio"
+        )
+        let sessionID = "w0t7p2:REAL-PANE:%54"
+        #expect(manager.sessions.first?.liveHostPaneID == "REAL-PANE")
+        #expect(manager.focusedSessionID == sessionID)
+
+        manager.setSessionHidden(sessionID: sessionID, isHidden: true)
+        #expect(manager.revealedHiddenSessionID == nil)
+
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "w0t7p2:REAL-PANE",
+            terminalType: .iterm2,
+            tabName: "Studio",
+            windowName: "Main",
+            paneIndex: 0,
+            paneCount: 1
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "w0t7p2:REAL-PANE")
+        #expect(manager.focusedSessionID == sessionID)
+        #expect(manager.revealedHiddenSessionID == nil)
+    }
+
+    @MainActor
+    @Test func updateSessionTerminalInfo_remoteKittyTmux_keepsFocusBinding() {
+        let manager = SessionManager()
+        manager.frontmostTerminalTypeProvider = { .kitty }
+        manager.updateFocusedSession(terminalSessionID: "kitty-win-9", focusTerminalType: .kitty)
+
+        manager.addOrUpdateSession(
+            agentSessionID: "c1", terminalSessionID: "1",
+            tmuxPane: "%3", terminalType: .kitty, projectPath: "/test", state: .idle,
+            event: "Stop", remoteHost: "user@studio"
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "kitty-win-9")
+
+        manager.updateSessionTerminalInfo(
+            terminalSessionID: "1",
+            terminalType: .kitty,
+            tabName: "Local Tab",
+            windowName: "Window 1",
+            paneIndex: 0,
+            paneCount: 1
+        )
+        #expect(manager.sessions.first?.liveHostPaneID == "kitty-win-9")
+    }
+
     // MARK: - isSessionFocused with isTerminalAppActive Tests
 
     @MainActor

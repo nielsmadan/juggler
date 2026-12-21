@@ -154,7 +154,7 @@ Optional fields are omitted when unavailable.
 | `isFocused` | `true` for the single currently resolved focused row, if any. |
 | `terminalType` | Terminal identifier. The wire values are `iterm2`, `kitty`, `wezterm`, and `ghostty`. |
 | `terminalSessionID` | Raw terminal session identifier, scoped to `terminalType` and updated on a binding move. Several tmux panes can share it. |
-| `layoutPaneID` | Optional bare iTerm2 outer pane ID for matching against the host terminal layout. For remote tmux, it appears once Juggler has learned the local pane from focus or a binding move. Several rows can share it. |
+| `layoutPaneID` | Optional bare iTerm2 outer pane ID for matching against the host terminal layout. For remote tmux, it appears once Juggler has learned the local pane from focus, live iTerm2 verification, or a binding move. Several rows can share it. |
 | `tmuxPane` | Optional tmux pane identifier. |
 | `displayName` | Custom name, then tmux session name for tmux rows or tab name for other rows, then project folder. |
 | `customName` | Optional user-set custom name. |
