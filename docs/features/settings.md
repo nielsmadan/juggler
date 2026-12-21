@@ -11,7 +11,7 @@ default size, adjusted for smaller displays. It can be resized without changing 
 - **Quit when Session Monitor is closed**: Quit the app when the user closes the monitor window. Closes made by the app itself do not quit: the Show Monitor hotkey's hide step, and the monitor window opened by a notification click and closed again as focus moves to the terminal.
 - **Session Title**: How session names are derived: Tab Title, Window Title, Window / Tab Title, Folder Name, Parent / Folder Name, or Agent Session Title (the title the agent reports, falling back to Parent / Folder Name). The name is global: the monitor, popover, beacon and notifications all use it.
 - **Session Monitor**: Pick what each of the four row detail slots shows (top left, top right, bottom left, bottom right; see [Row details](main-window.md#row-details)), choose what each of the three trailing row action slots shows (Rename, Note, Hide, Prio, Snooze or None; default rename, note, hide), and optionally replace the home directory prefix in shown folder paths with `~` (for example `~/Projects/app`). A None slot removes only the button; `E`, `Y`, `R`, `M`, `S` and the top-bar Show Hidden control remain available. Upgrading from the old "Show rename/note/hide button" toggles maps them to slots once at launch: a toggle that was off becomes None. The old `monitorShowRenameButton`, `monitorShowNoteButton` and `monitorShowHideButton` keys stay in `AppStorageKeys` only so this migration can read them. The `~` option applies only while a slot is set to Folder Path. Upgrading from the old "Show folder path" and "Show git branch" toggles maps them to slots once: with both on, Folder Path top left and Git Branch bottom left; with one off, the other takes the top left; with both off, both left slots are None. Model and Effort fill the right slots. The old `monitorShowFolderPath` and `monitorShowBranch` keys stay in `AppStorageKeys` only so this migration can read them; no view uses them.
-- **Notifications**: Toggle idle notifications, permission notifications, and sound (see [Notifications](notification.md)).
+- **Notifications**: Toggle idle, permission and automatic unsnooze notifications, and sound (see [Notifications](notification.md)).
 - **Stats**: Enable Stats (show the busy-time chart in the Session Monitor), plus the stats-bar color: "Use cycling colors" (per-day palette colors) or a custom bar color when off.
 - **Backburner**: "Go to next session on backburner" option for rapid triage. **Clear snooze when session starts working** (on by default) clears timed snooze on new work. Turn it off to retain the deadline through work and subsequent waiting. See [Snooze](cycle-sessions.md#snooze).
 - **Sessions**: "Restore running sessions at launch" (on by default) loads sessions that were already running when Juggler starts; when off they appear on their next hook event. "Reset Sessions..." clears every tracked session, the hooklinesinker ledger shared with other apps,
@@ -67,6 +67,11 @@ The beacon is enabled/disabled from the Session Monitor control bar and the "Tog
 - **Session Monitor shortcuts**: Hide/Unhide selected (`E`), Show Hidden (`⌘E`) and Prio (`Y`), all without key repeat.
   These apply only while the monitor is the key window. Show Hidden is a launch-scoped view control shared with
   the popover, not a persistent Settings toggle; see [Hide and Show Hidden](main-window.md#hide-and-show-hidden).
+- **Quick Snooze shortcuts**: Configurable 1 minute (`⌃M`), 1 hour (`⌃H`) and 1 day (`⌃D`) bindings
+  for the snooze editor, with a live legend and no key repeat. Record a keyboard shortcut that
+  works while typing, clear it to leave the action unbound, or reset to the default. Fixed editor
+  editing and cancellation commands are reserved. On upgrade, defaults conflicting with an
+  existing global binding start unbound. The legend identifies unavailable or unassigned actions.
 
 ## Updates
 

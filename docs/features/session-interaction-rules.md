@@ -98,10 +98,11 @@ clear it. With the setting off, real busy state and its deadline remain visible
 during work, returning to Backburner when the agent waits again.
 
 At expiry, restore the latest actual hook state and normal queue placement. Live
-expiry of a visible waiting conversation follows ordinary idle/permission notification
-preferences and may trigger Auto-restart if the eligible queue was empty. Hidden,
-busy and offline expirations are quiet. Future snoozes survive relaunch; already
-overdue snoozes are discarded silently during startup reconciliation.
+expiry and clearing on live new work use the dedicated
+[Session Unsnoozed notification](notification.md#session-unsnoozed) for visible
+conversations, including busy phases. Eligible waiting expiry may independently
+trigger Auto-restart if the queue was empty. Future snoozes survive relaunch;
+already overdue snoozes are discarded silently during startup reconciliation.
 
 These snooze requirements have dedicated regression tests in the normal suite.
 Native editor focus, accessibility, layout and OS lifecycle are covered by the

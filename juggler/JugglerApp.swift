@@ -65,18 +65,61 @@ struct JugglerApp: App {
     @State private var sessionManager = SessionManager.shared
 
     init() {
-        // Reduce tooltip hover delay from default ~1000ms to 300ms
-        UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
+        Self.registerDefaults(in: .standard)
 
-        for (key, value) in RowSlotMigration.pendingValues(stored: UserDefaults.standard.object(forKey:)) {
-            UserDefaults.standard.set(value, forKey: key)
+        guard AppDelegate.duplicateInstance == nil else { return }
+
+        NotificationManager.shared.start()
+        NotificationManager.shared.requestPermission()
+        SessionManager.shared.startSnoozeScheduling(notificationManager: .shared)
+
+        Task { await startScriptingServer() }
+        Task {
+            await TerminalBridgeRegistry.shared.register(ITerm2Bridge.shared, for: .iterm2)
+            await TerminalBridgeRegistry.shared.register(KittyBridge.shared, for: .kitty)
+            await TerminalBridgeRegistry.shared.register(WezTermBridge.shared, for: .wezterm)
+
+            await registerStatusConsumer()
+            try? await HookServer.shared.start()
+            await hydrateAndFinishSnoozeStartup()
+            await ScriptingServer.shared.markReady()
+            // Only start bridges if onboarding is complete (avoids early permission prompt)
+            if UserDefaults.standard.bool(forKey: AppStorageKeys.hasCompletedOnboarding) {
+                // App upgrades can leave installed hooks and terminal integrations stale on disk.
+                await IntegrationSync.run()
+                if UserDefaults.standard.bool(forKey: AppStorageKeys.iterm2Enabled) {
+                    try? await TerminalBridgeRegistry.shared.start(.iterm2)
+                }
+                if UserDefaults.standard.bool(forKey: AppStorageKeys.kittyEnabled) {
+                    try? await TerminalBridgeRegistry.shared.start(.kitty)
+                }
+                if UserDefaults.standard.bool(forKey: AppStorageKeys.wezTermEnabled) {
+                    try? await TerminalBridgeRegistry.shared.start(.wezterm)
+                }
+            }
         }
-        UserDefaults.standard.register(defaults: RowSlotPosition.registrationDefaults)
-        for (key, value) in RowActionMigration.pendingValues(stored: UserDefaults.standard.object(forKey:)) {
-            UserDefaults.standard.set(value, forKey: key)
+
+        Task { @MainActor in
+            HotkeyManager.shared.setupHotkeys()
+            ShortcutCenter.shared.start()
+            StatusBarManager.shared.setup()
+            SessionManager.shared.startAppFocusObserver()
         }
-        UserDefaults.standard.register(defaults: RowActionPosition.registrationDefaults)
-        UserDefaults.standard.register(defaults: [
+    }
+
+    static func registerDefaults(in defaults: UserDefaults) {
+        // Reduce tooltip hover delay from default ~1000ms to 300ms
+        defaults.set(300, forKey: "NSInitialToolTipDelay")
+
+        for (key, value) in RowSlotMigration.pendingValues(stored: defaults.object(forKey:)) {
+            defaults.set(value, forKey: key)
+        }
+        defaults.register(defaults: RowSlotPosition.registrationDefaults)
+        for (key, value) in RowActionMigration.pendingValues(stored: defaults.object(forKey:)) {
+            defaults.set(value, forKey: key)
+        }
+        defaults.register(defaults: RowActionPosition.registrationDefaults)
+        defaults.register(defaults: [
             "highlightOnHotkey": true,
             "highlightOnGuiSelect": true,
             "highlightOnNotification": true,
@@ -92,6 +135,7 @@ struct JugglerApp: App {
             "paneHighlightColorBlue": 0.0,
             "notifyOnIdle": true,
             "notifyOnPermission": true,
+            AppStorageKeys.notifyOnUnsnooze: true,
             "playSound": false,
             "goToNextOnBackburner": true,
             AppStorageKeys.clearSnoozeOnBusy: true,
@@ -115,46 +159,6 @@ struct JugglerApp: App {
             AppStorageKeys.statsBarColorGreen: 165.0,
             AppStorageKeys.statsBarColorBlue: 0.0
         ])
-
-        guard AppDelegate.duplicateInstance == nil else { return }
-
-        NotificationManager.shared.start()
-        NotificationManager.shared.requestPermission()
-        SessionManager.shared.startSnoozeScheduling(notificationManager: .shared)
-
-        Task { await startScriptingServer() }
-        Task {
-            await TerminalBridgeRegistry.shared.register(ITerm2Bridge.shared, for: .iterm2)
-            await TerminalBridgeRegistry.shared.register(KittyBridge.shared, for: .kitty)
-            await TerminalBridgeRegistry.shared.register(WezTermBridge.shared, for: .wezterm)
-
-            await registerStatusConsumer()
-            try? await HookServer.shared.start()
-            await hydrateAndFinishSnoozeStartup()
-            await ScriptingServer.shared.markReady()
-            // Only start bridges if onboarding is complete (avoids early permission prompt)
-            if UserDefaults.standard.bool(forKey: AppStorageKeys.hasCompletedOnboarding) {
-                // Refresh any installed hook/plugin that a prior app version left stale on disk,
-                // before sessions start arriving.
-                await IntegrationSync.run()
-                if UserDefaults.standard.bool(forKey: AppStorageKeys.iterm2Enabled) {
-                    try? await TerminalBridgeRegistry.shared.start(.iterm2)
-                }
-                if UserDefaults.standard.bool(forKey: AppStorageKeys.kittyEnabled) {
-                    try? await TerminalBridgeRegistry.shared.start(.kitty)
-                }
-                if UserDefaults.standard.bool(forKey: AppStorageKeys.wezTermEnabled) {
-                    try? await TerminalBridgeRegistry.shared.start(.wezterm)
-                }
-            }
-        }
-
-        Task { @MainActor in
-            HotkeyManager.shared.setupHotkeys()
-            ShortcutCenter.shared.start()
-            StatusBarManager.shared.setup()
-            SessionManager.shared.startAppFocusObserver()
-        }
     }
 
     var body: some Scene {
@@ -219,8 +223,7 @@ private func hydrateAndFinishSnoozeStartup() async {
     SessionManager.shared.finishSnoozeStartup()
 }
 
-/// Replays sessions that were already running before launch. Always called — even on failure —
-/// so `HookServer` stops tracking pre-hydration bindings.
+/// Call HookServer.hydrate even when restoration is skipped or fails so pre-hydration tracking ends.
 private func hydrateRunningSessions() async {
     guard UserDefaults.standard.bool(forKey: AppStorageKeys.restoreRunningSessionsAtLaunch) else {
         await HookServer.shared.hydrate([])

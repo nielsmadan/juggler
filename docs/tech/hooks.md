@@ -112,11 +112,13 @@ Notes that matter when reading Juggler's code:
   turns; hydration replays do not count.
   See [Agent Session Metadata in Hooks](../reference/agent-session-metadata.md#turns-and-run-time).
 - A record can arrive with the same `phase` as the row already has, for example a `child:` or
-  `resend:` event that only changes `activity`. `handleStatus` compares the row's state before and
-  after the update and sends the idle or permission notification only when the state changed,
-  so a repeated or activity-only record never notifies again. Timed snooze suppresses notifications
-  while active. Expiry and an incoming phase update share attention handling so the accepted actual
-  phase controls notification eligibility without a duplicate reminder.
+  `resend:` event that only changes `activity`. `handleStatus` supplies the previous state and
+  notification delivery context to `SessionManager.finishIncomingAttention`. Ordinary idle and
+  permission notifications require a live state change. Timed snooze suppresses notifications
+  while active. The manager carries an explicit automatic-unsnooze cause through state application,
+  so live expiry and verified new-work clears deliver the dedicated unsnooze notification once
+  per visible conversation, including busy rows. See [expiry and attention](session-management.md#expiry-and-attention)
+  for duplicate replay and silent restoration rules.
 
 Terminal, tmux, git and SSH detection all happen inside hooklinesinker now; Juggler no longer
 has a shell script reading `$ITERM_SESSION_ID` and friends for these agents.

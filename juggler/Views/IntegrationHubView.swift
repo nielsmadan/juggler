@@ -1,8 +1,3 @@
-//
-//  IntegrationHubView.swift
-//  Juggler
-//
-
 import SwiftUI
 
 struct IntegrationHubView: View {
@@ -924,6 +919,7 @@ struct CodexSetupView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
+        .squareWindowScrollbars()
         .onAppear {
             controller.initializePermissionEventPreference()
             controller.refresh()

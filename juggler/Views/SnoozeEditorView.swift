@@ -11,6 +11,8 @@ final class SnoozeEditorPresentation: Identifiable {
     let currentTime: @MainActor () -> Date
     private(set) var isActive = true
     var draft: SnoozeEditorDraft
+    @ObservationIgnored weak var ownWindow: NSWindow?
+    @ObservationIgnored private weak var compositionWindow: NSWindow?
     @ObservationIgnored private var keyboardOwnership: ShortcutKeyboardOwnership?
 
     init(
@@ -26,18 +28,17 @@ final class SnoozeEditorPresentation: Identifiable {
         draft = SnoozeEditorDraft(isSnoozed: target.isSnoozed, now: currentTime(), calendar: calendar, locale: locale)
     }
 
-    func acquireKeyboardOwnership(for window: NSWindow) -> ShortcutKeyboardOwnership? {
-        guard isActive else { return nil }
-        let ownership = ShortcutEventDispatcher.shared.acquireKeyboardOwnership(for: window)
+    func setCompositionWindow(_ window: NSWindow?) {
+        let window = isActive ? window : nil
+        if let window, compositionWindow === window { return }
         keyboardOwnership?.release()
-        keyboardOwnership = ownership
-        return ownership
+        keyboardOwnership = window.map { ShortcutEventDispatcher.shared.acquireKeyboardOwnership(for: $0) }
+        compositionWindow = window
     }
 
     func dismiss() {
         isActive = false
-        keyboardOwnership?.release()
-        keyboardOwnership = nil
+        setCompositionWindow(nil)
     }
 
     func currentDeadline(sessionManager: SessionManager) -> Date? {
@@ -83,16 +84,18 @@ struct SnoozeEditorView: View {
     let presentation: SnoozeEditorPresentation
     let currentDeadline: Date?
     var sessionName: String?
-    var suggestionsHeight: CGFloat = 156
     let onSave: (SnoozeChoice, Date) -> SnoozeSaveResult
     let onCancel: () -> Void
 
+    private static let minimumSuggestionsHeight: CGFloat = 72
+    private static let preferredSuggestionsHeight: CGFloat = 156
     @State private var invalidSubmission = false
+    @State private var isKeyWindow = false
 
     private var draft: SnoozeEditorDraft { presentation.draft }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HeightLimitedStack(spacing: 8) {
             if let sessionName {
                 Text("Snooze session")
                     .font(.headline)
@@ -108,10 +111,11 @@ struct SnoozeEditorView: View {
                     .lineLimit(2)
             }
             SnoozeTextField(presentation: presentation, onChange: updateText, onMove: moveSelection,
-                            onSubmit: submit, onCancel: onCancel)
+                            onSubmit: { submit() }, onCancel: onCancel)
                 .frame(height: 24)
                 .frame(maxWidth: .infinity)
             suggestions
+                .layoutValue(key: HeightLimitedStack.FlexibleSubview.self, value: true)
             Text(feedback)
                 .font(.caption)
                 .foregroundStyle(hasInvalidInput ? Color.red : Color.secondary)
@@ -119,10 +123,22 @@ struct SnoozeEditorView: View {
             HStack {
                 Button(sessionName == nil ? "Back" : "Cancel", action: onCancel)
                 Spacer()
-                Button(draft.selected?.choice == .clear ? "Clear snooze" : "Snooze", action: submit)
+                Button(draft.selected?.choice == .clear ? "Clear snooze" : "Snooze") { submit() }
                     .buttonStyle(.borderedProminent)
                     .disabled(draft.selected == nil)
             }
+            Divider()
+            SnoozeShortcutLegend()
+        }
+        .background(WindowAccessor { window, isKey in
+            presentation.ownWindow = window
+            isKeyWindow = isKey
+        })
+        .keyWindowShortcutContext(ShortcutCenter.shared.snoozeEditorContext,
+                                  isActive: isKeyWindow && presentation.isActive) { duration, _ in
+            guard presentation.isActive, let window = presentation.ownWindow, window.isKeyWindow,
+                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+            submit(quickDuration: duration)
         }
         .onKeyPress(.escape) {
             if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
@@ -154,7 +170,9 @@ struct SnoozeEditorView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: suggestionsHeight)
+            .frame(minHeight: Self.minimumSuggestionsHeight,
+                   idealHeight: Self.preferredSuggestionsHeight,
+                   maxHeight: Self.preferredSuggestionsHeight)
             .onChange(of: draft.selectedIndex, initial: true) { _, selected in
                 if let selected { proxy.scrollTo(selected) }
             }
@@ -211,13 +229,57 @@ struct SnoozeEditorView: View {
         AccessibilityNotification.Announcement(announcement).post()
     }
 
-    private func submit() {
+    private func submit(quickDuration: SnoozeEditorAction? = nil) {
         let now = presentation.currentTime()
-        guard let choice = draft.choiceForSubmission(now: now) else {
+        guard let choice = draft.choiceForSubmission(now: now, quickDuration: quickDuration) else {
             invalidSubmission = true
             return
         }
         invalidSubmission = onSave(choice, now) == .invalidDate
+    }
+}
+
+struct HeightLimitedStack: Layout {
+    struct FlexibleSubview: LayoutValueKey {
+        static let defaultValue = false
+    }
+
+    let spacing: CGFloat
+    var maximumHeight: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let sizes = measuredSizes(proposal: proposal, subviews: subviews)
+        return CGSize(width: sizes.map(\.width).max() ?? 0, height: totalHeight(sizes))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let sizes = measuredSizes(proposal: ProposedViewSize(bounds.size), subviews: subviews)
+        var top = bounds.minY
+        for (subview, size) in zip(subviews, sizes) {
+            subview.place(at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            top += size.height + spacing
+        }
+    }
+
+    private func measuredSizes(proposal: ProposedViewSize, subviews: Subviews) -> [CGSize] {
+        let flexible = subviews.firstIndex { $0[FlexibleSubview.self] }
+        let fixedProposal = ProposedViewSize(width: proposal.width, height: nil)
+        var sizes = subviews.indices.map { index in
+            index == flexible ? .zero : subviews[index].sizeThatFits(fixedProposal)
+        }
+        if let flexible {
+            let limit = [proposal.height, maximumHeight].compactMap { $0 }.min()
+            let remaining = limit.map { max(0, $0 - totalHeight(sizes)) }
+            sizes[flexible] = subviews[flexible].sizeThatFits(
+                ProposedViewSize(width: proposal.width, height: remaining)
+            )
+        }
+        return sizes
+    }
+
+    private func totalHeight(_ sizes: [CGSize]) -> CGFloat {
+        sizes.reduce(0) { $0 + $1.height } + CGFloat(max(0, sizes.count - 1)) * spacing
     }
 }
 
@@ -263,6 +325,7 @@ struct SessionListSnoozeSheet: View {
             onSave: save,
             onCancel: { controller.cancelSnooze(presentation) }
         )
+        .squareWindowScrollbars()
         .padding()
         .frame(width: 380)
         .onDisappear { controller.cancelSnooze(presentation) }
@@ -288,7 +351,9 @@ private struct SnoozeTextField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SnoozeNativeField {
         let field = SnoozeNativeField()
-        field.cell = SnoozeTextFieldCell(textCell: "")
+        let cell = SnoozeTextFieldCell(textCell: "")
+        cell.editor.presentation = presentation
+        field.cell = cell
         field.isEditable = true
         field.isSelectable = true
         field.cell?.usesSingleLineMode = true
@@ -319,7 +384,6 @@ private struct SnoozeTextField: NSViewRepresentable {
         var owner: SnoozeTextField
         private weak var field: SnoozeNativeField?
         private weak var window: NSWindow?
-        private var ownership: ShortcutKeyboardOwnership?
         private var didFocus = false
         private var focusScheduled = false
         private var isTornDown = false
@@ -333,7 +397,6 @@ private struct SnoozeTextField: NSViewRepresentable {
                 releaseWindow()
                 if let attached = field.window {
                     window = attached
-                    ownership = owner.presentation.acquireKeyboardOwnership(for: attached)
                     NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey),
                                                            name: NSWindow.didBecomeKeyNotification, object: attached)
                 }
@@ -344,13 +407,12 @@ private struct SnoozeTextField: NSViewRepresentable {
         func tearDown() {
             isTornDown = true
             releaseWindow()
+            owner.presentation.setCompositionWindow(nil)
             field = nil
         }
 
         private func releaseWindow() {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: window)
-            ownership?.release()
-            ownership = nil
             window = nil
         }
 
@@ -424,7 +486,7 @@ private final class SnoozeNativeField: NSTextField {
 }
 
 private final class SnoozeTextFieldCell: NSTextFieldCell {
-    private let editor = SnoozeFieldEditor()
+    let editor = SnoozeFieldEditor()
 
     override func fieldEditor(for _: NSView) -> NSTextView? {
         editor.isFieldEditor = true
@@ -434,6 +496,7 @@ private final class SnoozeTextFieldCell: NSTextFieldCell {
 }
 
 final class SnoozeFieldEditor: NSTextView {
+    weak var presentation: SnoozeEditorPresentation?
     private var receivedKeyDown = false
     private(set) var interpretingEvent: NSEvent?
     private(set) var startedWithMarkedText = false
@@ -444,8 +507,41 @@ final class SnoozeFieldEditor: NSTextView {
         receivedKeyDown = true
         interpretingEvent = event
         startedWithMarkedText = hasMarkedText()
-        defer { interpretingEvent = nil }
+        defer {
+            interpretingEvent = nil
+            updateCompositionOwnership()
+        }
         super.keyDown(with: event)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        updateCompositionOwnership()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        updateCompositionOwnership()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        updateCompositionOwnership()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { presentation?.setCompositionWindow(nil) }
+        return resigned
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateCompositionOwnership()
+    }
+
+    private func updateCompositionOwnership() {
+        presentation?.setCompositionWindow(hasMarkedText() && window?.firstResponder === self ? window : nil)
     }
 
     func handleCommandNavigation(_ event: NSEvent) -> Bool {

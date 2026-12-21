@@ -116,7 +116,7 @@ final class SessionManager {
 
     @ObservationIgnored private var snoozeScheduler: SnoozeDeadlineScheduler?
     @ObservationIgnored private weak var snoozeNotificationManager: NotificationManager?
-    @ObservationIgnored private var snoozeExpiryAttentionReady = false
+    @ObservationIgnored private var snoozeAttentionReady = false
     @ObservationIgnored private var hasStoppedSnoozeScheduling = false
     private let snoozeSchedulingBatch = PersistenceBatch()
     private let hiddenBindings: HiddenBindingStore
@@ -141,7 +141,6 @@ final class SessionManager {
         lastSeenDay = date
     }
 
-    /// Test-only: synchronously apply a state change (bypasses Task dispatch).
     @MainActor
     func testApplyStateChange(
         sessionID: String,
@@ -158,7 +157,7 @@ final class SessionManager {
     }
 
     private(set) var cyclingState = CyclingState.initial
-    // Resolved by updateFocusedSession to a session's terminalSessionID or composite id.
+    // A row ID or terminal focus address, including addresses without a matching row yet.
     private(set) var focusedSessionID: String? {
         didSet {
             if focusedSessionID != oldValue {
@@ -224,7 +223,6 @@ final class SessionManager {
 
     private var automationContextToken = UUID()
 
-    /// Last focused local pane per terminal, used as a fallback for inherited remote tmux terminal IDs.
     private(set) var lastFocusedLocalPaneByTerminal: [TerminalType: String] = [:]
 
     /// The frontmost app's terminal type, or nil if the frontmost app isn't a terminal.
@@ -235,8 +233,7 @@ final class SessionManager {
         return TerminalType.allCases.first { $0.bundleIdentifier == bundleID }
     }
 
-    /// Tracks the session the user was last focused on, even after it goes busy.
-    /// Used when auto-advance is OFF to keep the busy session highlighted as "current".
+    /// Anchors highlighting and cycling to a focused session that went busy with auto-advance disabled.
     private(set) var lastActiveSessionID: String? {
         didSet {
             if lastActiveSessionID != oldValue { automationContextToken = UUID() }
@@ -282,7 +279,7 @@ final class SessionManager {
     }
 
     private func invalidateSnoozeNavigation(at index: Int) {
-        sessions[index].snoozeReminder = nil
+        sessions[index].snoozeEndObservation = nil
         sessions[index].snoozeNavigationContext.isInvalidated = true
         sessions[index].snoozeNavigationContext = SnoozeNavigationContext()
         let session = sessions[index]
@@ -380,7 +377,6 @@ final class SessionManager {
     private let cyclingEngine: CyclingEngine
     private var appFocusObserver: NSObjectProtocol?
 
-    /// True when a tracked session is focused in an active terminal app.
     var isSessionFocused: Bool {
         guard isTerminalAppActive, let focusedID = focusedSessionID else { return false }
         return matchesTrackedSession(focusedID)
@@ -441,8 +437,7 @@ final class SessionManager {
         return match
     }
 
-    /// No auto-advance flag check needed: the `lastActiveSessionID` anchor is only ever
-    /// set while auto-advance is off — see `applyStateChange`.
+    /// applyStateChange creates the anchor with auto-advance off, and a later setting change can leave it in place.
     var currentReferenceSessionID: String? {
         if isFocusedSessionHidden { return isSessionFocused ? revealedHiddenSessionID : nil }
         if let lastActive = lastActiveSessionID, sessions.contains(where: {
@@ -454,8 +449,6 @@ final class SessionManager {
         return nil
     }
 
-    /// Set during session activation to suppress intermediate focus events from terminals.
-    /// When non-nil, `updateFocusedSession` ignores focus events that don't match this target.
     private(set) var activationTarget: String?
     private var activationToken: ActivationToken?
     private var activationFocusContextToken: UUID?
@@ -518,13 +511,10 @@ final class SessionManager {
         UserDefaults.standard.bool(forKey: AppStorageKeys.prioritizePermissionSessions)
     }
 
-    /// Fallback group label for sessions with no `terminalWindowName` (Grouped mode).
     static let unknownWindowGroup = "Unknown"
     private static let queueSections: [SectionType] = [.idle, .working, .backburner]
 
-    /// Visual sections (idle → working → backburner) with the sessions currently
-    /// shown in each, by `effectiveSection`. The single source for the Fair/Prio
-    /// section order — consumed by both the monitor's section rows and navigation.
+    /// Shared Fair/Prio visual section order for monitor rendering and row selection.
     func sessionsBySection() -> [(section: SectionType, sessions: [Session])] {
         let listed = listedSessions
         guard !listed.isEmpty else { return [] }
@@ -565,8 +555,8 @@ final class SessionManager {
             : nil
     }
 
-    /// Use this for navigation, not the raw `sessions` array, which drifts out of section
-    /// order and disagrees with the render during section animations.
+    /// Monitor selection needs rendered order, including grouping and rows temporarily displayed in their former
+    /// section.
     func orderedVisibleSessions() -> [Session] {
         switch queueOrderMode {
         case .fair, .prio:
@@ -765,7 +755,7 @@ final class SessionManager {
         let isHidden = sessions[index].isHidden
         if oldState != newState {
             sessions[index].automationToken = UUID()
-            sessions[index].snoozeReminder = nil
+            sessions[index].snoozeEndObservation = nil
         }
         if !allowsAnimation {
             animationController.cancel(sessionID: sessionID)
@@ -802,9 +792,8 @@ final class SessionManager {
 
         // Backburner and snooze commands control their own go-to-next behavior.
         if wasCyclable, !isCyclable, newState != .backburner {
-            // Only act if the user is still focused on this session.
-            // If they already cycled away, the hook arrived late — don't yank them.
-            // Re-find the session after handleStateTransition may have reordered the array.
+            // Preserve the user's newer focus when a hook arrives late.
+            // Re-find the session because handleStateTransition may have reordered the array.
             let isStillFocused: Bool = if let fid = focusedSessionID,
                                           let session = sessions.first(where: { $0.id == sessionID }) {
                 session.id == fid
@@ -845,10 +834,8 @@ final class SessionManager {
         )
     }
 
-    /// Detects local-midnight rollover (called from the monitor view's periodic
-    /// tick). On a new day: splits each still-working session's in-progress
-    /// stretch at midnight (the pre-midnight portion is committed to the
-    /// previous day) and resets every session's `busyTimeToday`.
+    /// The stats chart timer splits open busy stretches at local midnight, crediting
+    /// the pre-rollover portion to the last observed day before resetting per-session counters.
     func handleDayRolloverIfNeeded(now: Date) {
         let newDay = Calendar.current.startOfDay(for: now)
         guard newDay > lastSeenDay else { return }
@@ -871,9 +858,7 @@ final class SessionManager {
         lastSeenDay = newDay
     }
 
-    /// Best-effort commit of in-progress busy time, e.g. on app termination.
-    /// For each still-working session, commits the elapsed turn and clears the
-    /// working clock so it can't be double-counted.
+    /// Best-effort flush on shutdown or reset that clears busy clocks to prevent double-counting.
     func commitInProgressBusyTime(now: Date = Date()) {
         for index in sessions.indices {
             let isBusy = sessions[index].state == .working || sessions[index].state == .compacting
@@ -1038,7 +1023,6 @@ final class SessionManager {
     }
 
     var currentSession: Session? {
-        // Auto-advance off: keep a just-busied session current so the highlight doesn't jump.
         let autoAdvance = UserDefaults.standard.bool(forKey: AppStorageKeys.autoAdvanceOnBusy)
         if !autoAdvance, let lastID = lastActiveSessionID,
            let session = sessions.first(where: { $0.id == lastID }),
@@ -1060,9 +1044,7 @@ final class SessionManager {
             ?? fallback
     }
 
-    /// Whether the single cyclable session is the one the cycle's focus signal
-    /// points at — cycling then wraps back to the same session rather than
-    /// arriving at it for the first time.
+    /// Cycle feedback distinguishes returning to the sole eligible session from reaching it for the first time.
     var isFocusedOnOnlyCyclableSession: Bool {
         let cyclable = cyclableSessions
         guard cyclable.count == 1, let onlySession = cyclable.first,
@@ -1113,7 +1095,6 @@ final class SessionManager {
         })
     }
 
-    /// Observe app activation to track whether a terminal app is frontmost.
     @MainActor
     func startAppFocusObserver() {
         if let existing = appFocusObserver {
@@ -1150,10 +1131,7 @@ final class SessionManager {
         }
     }
 
-    /// When a terminal app is activated, ensure focusedSessionID points to a session
-    /// in that terminal. Kitty uses fire-and-forget focus events (curl from a watcher script)
-    /// with no persistent connection or retry, so events can be lost. This reconciles state
-    /// on every app activation so a single missed event can't permanently break highlighting.
+    /// On Kitty activation, fall back to a known Kitty session if focus is unmatched, since watcher events can be lost.
     @MainActor
     private func reconcileFocusForTerminal(bundleID: String) {
         guard let terminalType = TerminalType.allCases.first(where: { $0.bundleIdentifier == bundleID })
@@ -1185,20 +1163,14 @@ final class SessionManager {
 
     @MainActor
     func updateFocusedSession(terminalSessionID: String?, focusTerminalType: TerminalType? = nil) {
-        // Remember the live local handle so remote tmux sessions can be bound to the pane
-        // hosting them later (see resolveLiveHostPaneBinding). Capture only genuine live
-        // focus events tagged with their source terminal (iTerm2 daemon / kitty watcher);
-        // internal focus-reconciliation calls pass a nil type and must not feed the
-        // binding, since they carry stored — possibly stale — ids. Empty ids are ignored,
-        // and a nil event (focus cleared) leaves the last known handle in place. Live events
-        // also let a focused hidden session be listed (see revealedHiddenSessionID).
+        // Remote tmux binding needs the last genuine local pane, even when focus clears.
+        // Capture only tagged, nonempty events because internal reconciliation can replay stale IDs.
+        // Tagged live events can also reveal hidden sessions via revealedHiddenSessionID.
         if let type = focusTerminalType, let newID = terminalSessionID, !newID.isEmpty {
             lastFocusedLocalPaneByTerminal[type] = newID
         }
 
-        // Normalize: resolve bare UUIDs to the full terminalSessionID, and a remote tmux
-        // session's stale id via its learned liveHostPaneID to the session's composite id,
-        // so downstream matching can use exact equality instead of hasSuffix.
+        // Qualify pane IDs, expand bare iTerm2 UUIDs, and map learned host panes to row IDs for exact matching.
         let resolved: String? = if let newID = terminalSessionID, !newID.isEmpty {
             resolveFocusAddress(newID, terminalType: focusTerminalType)
         } else {
@@ -1307,8 +1279,7 @@ final class SessionManager {
         }
     }
 
-    /// A prompt submit fires in the pane the user is typing in, so it always (re)binds;
-    /// other events only bootstrap an unbound session so they can't clobber a good binding.
+    /// Only prompt submits can replace an inferred binding because they come from the user's typing pane.
     static func resolveLiveHostPaneBinding(
         current: String?,
         lastFocusedPaneUUID: String?,
@@ -1458,22 +1429,22 @@ final class SessionManager {
         snoozeScheduler = scheduler
         hasStoppedSnoozeScheduling = false
         snoozeNotificationManager = notificationManager
-        snoozeExpiryAttentionReady = false
+        snoozeAttentionReady = false
         dispositionStore.snoozeDeadlinesDidChange = { [weak self] in self?.snoozeDeadlinesDidChange() }
         scheduler.observeClockChanges { [weak self] now in self?.expireSnoozes(now: now) }
         expireSnoozes(now: scheduler.now())
     }
 
     func finishSnoozeStartup() {
-        guard let scheduler = snoozeScheduler, !snoozeExpiryAttentionReady else { return }
+        guard let scheduler = snoozeScheduler, !snoozeAttentionReady else { return }
         expireSnoozes(now: scheduler.now())
-        snoozeExpiryAttentionReady = true
+        snoozeAttentionReady = true
     }
 
     func stopSnoozeScheduling() {
         hasStoppedSnoozeScheduling = true
         automationContextToken = UUID()
-        snoozeExpiryAttentionReady = false
+        snoozeAttentionReady = false
         snoozeScheduler?.stop()
         snoozeScheduler = nil
         snoozeNotificationManager = nil
@@ -1558,13 +1529,23 @@ final class SessionManager {
     func expireSnoozes(now: Date = Date()) {
         guard now.timeIntervalSinceReferenceDate.isFinite else { return }
         let expiry = clearExpiredSnoozes(now: now)
-        deliverSnoozeExpiry(expiry)
+        finishSnoozeExpiry(expiry)
     }
 
     private struct SnoozeExpiryBatch {
         let scriptIDs: Set<UUID>
         let wasQueueEmpty: Bool
         let now: Date
+    }
+
+    private enum AutomaticUnsnoozeCause {
+        case expiry
+        case newWork
+    }
+
+    private enum AutomaticUnsnooze {
+        case expiry(SnoozeExpiryBatch)
+        case newWork(at: Date, scriptIDs: Set<UUID>)
     }
 
     private func clearExpiredSnoozes(
@@ -1601,33 +1582,42 @@ final class SessionManager {
         return expiry
     }
 
-    private func deliverSnoozeExpiry(
+    private func finishSnoozeExpiry(
         _ expiry: SnoozeExpiryBatch,
         excluding: Set<UUID> = [],
-        hookDelivery: SessionStateNotificationDelivery? = nil
+        hookDelivery: SessionNotificationDelivery? = nil
     ) {
-        guard snoozeExpiryAttentionReady else { return }
-        let eligible = cyclableSessions.filter {
+        guard snoozeAttentionReady else { return }
+        let expiredRows = sessions.filter {
             expiry.scriptIDs.contains($0.scriptID) && !excluding.contains($0.scriptID)
         }
+        let eligible = expiredRows.filter(\.isCycleEligible)
         if expiry.wasQueueEmpty, let first = eligible.first,
            UserDefaults.standard.bool(forKey: AppStorageKeys.autoRestartOnIdle) {
             postAutoRestart(sessionID: first.id)
         }
+        recordSnoozeEndsAndNotify(eligible + expiredRows.filter { !$0.isCycleEligible }, at: expiry.now,
+                                  hookDelivery: hookDelivery)
+    }
+
+    private func recordSnoozeEndsAndNotify(
+        _ rows: [Session],
+        at now: Date,
+        hookDelivery: SessionNotificationDelivery?
+    ) {
+        guard snoozeAttentionReady else { return }
         let delivery = if let hookDelivery, hookDelivery.notificationManager != nil || hookDelivery.sink != nil {
             hookDelivery
         } else {
-            SessionStateNotificationDelivery(notificationManager: snoozeNotificationManager)
+            SessionNotificationDelivery(notificationManager: snoozeNotificationManager)
         }
-        var notified: Set<AgentSessionIdentity> = []
-        for session in eligible {
-            guard let notification = SessionStateNotification(state: session.state),
-                  delivery.isEnabled(for: notification) else { continue }
-            if let identity = session.noteKey, !notified.insert(identity).inserted { continue }
-            if let index = sessions.firstIndex(where: { $0.scriptID == session.scriptID }) {
-                sessions[index].snoozeReminder = SnoozeReminder(state: session.state, deliveredAt: expiry.now)
+        var represented: Set<AgentSessionIdentity> = []
+        for session in rows where !session.isHidden && !session.isSnoozed && session.state != .backburner {
+            if session.isCycleEligible, let index = sessions.firstIndex(where: { $0.scriptID == session.scriptID }) {
+                sessions[index].snoozeEndObservation = SnoozeEndObservation(state: session.state, endedAt: now)
             }
-            delivery.send(notification, for: session, from: self)
+            if let identity = session.noteKey, !represented.insert(identity).inserted { continue }
+            delivery.send(.unsnoozed, for: session, from: self)
         }
     }
 
@@ -1763,9 +1753,18 @@ final class SessionManager {
         }
     }
 
-    private func shouldWakeSnooze(_ snooze: SnoozeDisposition, evidence: SnoozeWorkEvidence, now: Date) -> Bool {
+    private func automaticUnsnoozeCause(
+        for snooze: SnoozeDisposition?, evidence: SnoozeWorkEvidence, now: Date
+    ) -> AutomaticUnsnoozeCause? {
+        guard let snooze else { return nil }
+        if snooze.until <= now { return .expiry }
         let clearsWhenBusy = UserDefaults.standard.object(forKey: AppStorageKeys.clearSnoozeOnBusy) as? Bool ?? true
-        return snooze.until > now && clearsWhenBusy && snooze.shouldWake(evidence)
+        return snooze.until > now && clearsWhenBusy && snooze.shouldWake(evidence) ? .newWork : nil
+    }
+
+    private func newWorkUnsnooze(for session: Session, at now: Date) -> AutomaticUnsnooze {
+        let snoozedPeers = dispositionRows(for: session, batch: nil).filter(\.isSnoozed)
+        return .newWork(at: now, scriptIDs: Set(snoozedPeers.map(\.scriptID)).union([session.scriptID]))
     }
 
     private func applyIncomingState(
@@ -1774,20 +1773,24 @@ final class SessionManager {
         now: Date,
         allowsAnimation: Bool,
         wasQueueEmpty: Bool? = nil
-    ) -> SnoozeExpiryBatch? {
+    ) -> AutomaticUnsnooze? {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return nil }
         var disposition = sessions[index].disposition
         let previousSnooze = disposition.snooze
         sessions[index].recordHookPhase(evidence.phase, attributed: evidence.hasAttributedPhase)
-        if let snooze = previousSnooze, snooze.until <= now {
-            return clearExpiredSnoozes(now: now, preferredRow: sessions[index],
-                                       wasQueueEmpty: wasQueueEmpty, allowsAnimation: allowsAnimation)
-        }
-        if let snooze = previousSnooze, shouldWakeSnooze(snooze, evidence: evidence, now: now) {
+        let unsnooze: AutomaticUnsnooze?
+        switch automaticUnsnoozeCause(for: previousSnooze, evidence: evidence, now: now) {
+        case .expiry:
+            return .expiry(clearExpiredSnoozes(now: now, preferredRow: sessions[index],
+                                               wasQueueEmpty: wasQueueEmpty, allowsAnimation: allowsAnimation))
+        case .newWork:
+            unsnooze = newWorkUnsnooze(for: sessions[index], at: now)
             disposition.snooze = nil
             if !sessions[index].agentSessionIdentity.isPersistent {
                 sessions[index].transientDispositionOverrides.setSnooze(nil)
             }
+        case .none:
+            unsnooze = nil
         }
         if let backburner = disposition.backburner,
            backburner.shouldWake(agent: sessions[index].agent, state: evidence.state, event: evidence.event,
@@ -1803,16 +1806,17 @@ final class SessionManager {
                                allowsAnimation: allowsAnimation)
         let actualState = previousSnooze == nil ? evidence.state : evidence.phase.state
         let newState = disposition.projectedState(actual: actualState)
-        guard let session = sessions.first(where: { $0.id == sessionID }), session.state != newState else { return nil }
-        applyStateChange(
-            sessionID: sessionID,
-            from: session.state,
-            to: newState,
-            now: now,
-            allowsAutomation: allowsAutomation,
-            allowsAnimation: allowsAnimation
-        )
-        return nil
+        if let session = sessions.first(where: { $0.id == sessionID }), session.state != newState {
+            applyStateChange(
+                sessionID: sessionID,
+                from: session.state,
+                to: newState,
+                now: now,
+                allowsAutomation: allowsAutomation,
+                allowsAnimation: allowsAnimation
+            )
+        }
+        return unsnooze
     }
 
     private func hydrateStoredConversationFields(for session: inout Session) {
@@ -1825,10 +1829,11 @@ final class SessionManager {
         for session: inout Session,
         evidence: SnoozeWorkEvidence,
         now: Date
-    ) -> SnoozeDisposition? {
+    ) -> (previousSnooze: SnoozeDisposition?, cause: AutomaticUnsnoozeCause?) {
         session.disposition = dispositionStore.disposition(for: session.agentSessionIdentity)
         let previousSnooze = session.disposition.snooze
-        if let snooze = previousSnooze, snooze.until <= now || shouldWakeSnooze(snooze, evidence: evidence, now: now) {
+        let cause = automaticUnsnoozeCause(for: previousSnooze, evidence: evidence, now: now)
+        if cause != nil {
             session.disposition.snooze = nil
         }
         if session.state == .backburner, session.disposition.backburner == nil, previousSnooze == nil {
@@ -1843,7 +1848,7 @@ final class SessionManager {
             session.disposition.backburner = nil
         }
         session.state = session.disposition.projectedState(actual: session.actualState)
-        return previousSnooze
+        return (previousSnooze, cause)
     }
 
     private func backburnerDisposition(for session: Session, now: Date,
@@ -2100,7 +2105,7 @@ final class SessionManager {
             // Snoozed and backburnered remote sessions still need a live pane for explicit activation.
             refreshBindings(at: index, event: event, bindingID: bindingID, incoming: incomingIdentity)
 
-            let expiry = applyIncomingState(
+            let unsnooze = applyIncomingState(
                 sessionID: compositeID, evidence: evidence, now: now, allowsAnimation: !isReplacement,
                 wasQueueEmpty: wasQueueEmpty
             )
@@ -2113,7 +2118,7 @@ final class SessionManager {
                 sessions[updatedIndex].turnCount += 1
             }
             if previous.noteKey == nil, previous.isSnoozed, transition != .unchanged { snoozeDeadlinesDidChange() }
-            finishIncomingAttention(expiry, sessionID: compositeID, source: source,
+            finishIncomingAttention(unsnooze, sessionID: compositeID, source: source,
                                     wasSnoozed: previous.isSnoozed && !isReplacement, context: notificationContext)
             return true
         } else {
@@ -2138,9 +2143,9 @@ final class SessionManager {
             session.remoteHost = remoteHost?.isEmpty == true ? nil : remoteHost
             session.details = detailsChange?.applied(to: session.details) ?? session.details
             session.recordBindingTurns(bindingID: bindingID, detailsChange: detailsChange)
-            let expiry = registerNewSession(session, evidence: evidence, hookStatus: hookStatus, now: now,
-                                            wasQueueEmpty: wasQueueEmpty)
-            finishIncomingAttention(expiry, sessionID: compositeID, source: source,
+            let unsnooze = registerNewSession(session, evidence: evidence, hookStatus: hookStatus, now: now,
+                                              wasQueueEmpty: wasQueueEmpty)
+            finishIncomingAttention(unsnooze, sessionID: compositeID, source: source,
                                     wasSnoozed: false, context: notificationContext,
                                     observationTime: evidence.details.observedAt ?? now)
             return true
@@ -2148,7 +2153,7 @@ final class SessionManager {
     }
 
     private func finishIncomingAttention(
-        _ expiry: SnoozeExpiryBatch?,
+        _ unsnooze: AutomaticUnsnooze?,
         sessionID: String,
         source: StatusSource,
         wasSnoozed: Bool,
@@ -2156,20 +2161,26 @@ final class SessionManager {
         observationTime: Date? = nil
     ) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        if let expiry {
+        switch unsnooze {
+        case let .expiry(expiry):
             let excluded: Set<UUID> = if source != .live || !wasSnoozed {
                 [session.scriptID]
             } else {
                 []
             }
-            deliverSnoozeExpiry(expiry, excluding: excluded, hookDelivery: context?.delivery)
-        } else if source == .live, let context, context.previousState != session.state,
-                  let notification = SessionStateNotification(state: session.state) {
+            finishSnoozeExpiry(expiry, excluding: excluded, hookDelivery: context?.delivery)
+        case let .newWork(now, scriptIDs):
+            guard source == .live else { return }
+            let peers = sessions.filter { scriptIDs.contains($0.scriptID) && $0.scriptID != session.scriptID }
+            recordSnoozeEndsAndNotify([session] + peers, at: now, hookDelivery: context?.delivery)
+        case .none:
+            guard source == .live, let context, context.previousState != session.state,
+                  let notification = SessionNotification(state: session.state) else { return }
             if let observationTime, let identity = session.noteKey,
                sessions.contains(where: {
                    $0.scriptID != session.scriptID && $0.noteKey == identity && $0.isCycleEligible
-                       && $0.state == session.state && $0.snoozeReminder?.state == session.state
-                       && observationTime <= ($0.snoozeReminder?.deliveredAt ?? .distantPast)
+                       && $0.state == session.state && $0.snoozeEndObservation?.state == session.state
+                       && observationTime <= ($0.snoozeEndObservation?.endedAt ?? .distantPast)
                }) { return }
             context.delivery.send(notification, for: session, from: self)
         }
@@ -2178,11 +2189,11 @@ final class SessionManager {
     private func registerNewSession(
         _ incoming: Session, evidence: SnoozeWorkEvidence, hookStatus: HooklinesinkerStatus?, now: Date,
         wasQueueEmpty: Bool
-    ) -> SnoozeExpiryBatch? {
+    ) -> AutomaticUnsnooze? {
         var session = incoming
         hydrateStoredConversationFields(for: &session)
         session.recordHookPhase(evidence.phase, attributed: evidence.hasAttributedPhase)
-        let priorSnooze = hydrateDisposition(for: &session, evidence: evidence, now: now)
+        let (priorSnooze, cause) = hydrateDisposition(for: &session, evidence: evidence, now: now)
         // Seed the busy clock and queue sort key from the projected state because insertion skips the transition.
         switch session.state {
         case .working, .compacting:
@@ -2203,13 +2214,14 @@ final class SessionManager {
                         incoming: session.agentSessionIdentity)
         // Reconcile using the stored session so any pane binding learned by refreshBindings is available.
         reconcileFocus(forNewSession: sessions[sessions.count - 1])
-        let expiry: SnoozeExpiryBatch?
-        if let priorSnooze, priorSnooze.until <= now {
-            expiry = clearExpiredSnoozes(now: now, wasQueueEmpty: wasQueueEmpty)
-        } else {
+        let unsnooze: AutomaticUnsnooze?
+        switch cause {
+        case .expiry:
+            unsnooze = .expiry(clearExpiredSnoozes(now: now, wasQueueEmpty: wasQueueEmpty))
+        case .newWork, .none:
+            unsnooze = if case .newWork = cause { newWorkUnsnooze(for: session, at: now) } else { nil }
             synchronizeDisposition(session.disposition, sessionID: session.id, wakeState: evidence.state, now: now,
                                    allowsAutomation: evidence.source == .live)
-            expiry = nil
         }
 
         // Update focus tracking now because an already-frontmost Kitty app has no new activation event.
@@ -2217,7 +2229,7 @@ final class SessionManager {
 
         logInfo(.session, "New session added: \(session.displayName)")
         reorderNewSessionIfNeeded(sessionID: session.id)
-        return expiry
+        return unsnooze
     }
 
     private func focusNewKittySessionIfFrontmost(_ session: Session) {
@@ -2231,9 +2243,7 @@ final class SessionManager {
         updateFocusedSession(terminalSessionID: session.terminalFocusID)
     }
 
-    /// Reconciles focus state for a session that was just appended. Focus events can
-    /// arrive before the session exists, leaving a bare UUID stored — re-point it at
-    /// the session's id, then re-sync the cycling cursor to that focus.
+    /// Focus may arrive before row insertion or relocation, so resolve its saved address and resync cycling.
     @MainActor
     private func reconcileFocus(forNewSession session: Session) {
         let liveTerminalType = liveFocus?.generation == focusGeneration ? liveFocus?.terminalType : nil
@@ -2445,7 +2455,7 @@ final class SessionManager {
         }
     }
 
-    /// Removes the row and hides its bindings from hydration until they report new activity.
+    /// Removes the row and suppresses hydration of bindings unused by other live rows until newer activity arrives.
     func dismissSession(sessionID: String, now: Date? = nil) {
         dismissSession(sessionID: sessionID, now: now ?? currentSnoozeTime(), refreshWindowGroups: true)
     }
@@ -2523,9 +2533,8 @@ final class SessionManager {
         return id
     }
 
-    /// Resolve the effective focus ID for cycling, consuming `lastActiveSessionID` as an anchor.
-    /// Returns an early-return session if the user should be returned to a previously focused session
-    /// (e.g., terminal wasn't frontmost, or focused pane isn't a tracked session).
+    /// Consumes the last-active anchor and can return a remembered eligible session to refocus when the terminal was
+    /// inactive.
     private func resolveEffectiveFocus(
         wasTerminalFrontmost: Bool,
         direction: String
@@ -2725,7 +2734,8 @@ final class SessionManager {
         return true
     }
 
-    /// Fair/Prio: the head of the queue other than `sessionID`; Static/Grouped: `currentCyclableSession`.
+    /// Fair/Prio return the first other eligible session, or the source when it is the only one.
+    /// Static/Grouped use currentCyclableSession.
     func nextSession(afterSendingOff sessionID: String) -> Session? {
         guard queueOrderMode.reordersQueue else { return currentCyclableSession }
         let cyclable = cyclableSessions
@@ -2749,7 +2759,7 @@ final class SessionManager {
         return first
     }
 
-    /// Advances the cycling colour when the jump leaves `sessionID`; nil when there is nowhere to jump.
+    /// Advances the cycling colour for a different target and returns nil only when no session is eligible.
     @discardableResult
     @MainActor
     func prepareJump(afterSendingOff sessionID: String) -> Session? {

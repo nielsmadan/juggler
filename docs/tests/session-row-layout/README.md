@@ -17,6 +17,7 @@ Every app command, preference change, HTTP request and UI action below must targ
 - [Hidden-session matrix](#hidden-session-matrix)
 - [Offline backburner fixtures](#offline-backburner-fixtures)
 - [Snooze verification](#snooze-verification)
+- [Scrollbar verification](#scrollbar-verification)
 - [Sanitize and record](#sanitize-and-record)
 - [Runs](#runs)
 
@@ -447,8 +448,8 @@ mark them not exercised manually unless a recorded guest-only snapshot fixture s
 
 ## Snooze verification
 
-Run after changes to the snooze editor, keyboard dispatch, deadline presentation, disposition
-or scheduling. For the full matrix, use the same disposable guest and fixtures above.
+Run after changes to the snooze editor, keyboard dispatch, deadline presentation, disposition,
+scheduling or automatic-unsnooze notifications. For the full matrix, use the same disposable guest and fixtures above.
 Confirm the shortcuts in Settings (defaults below). If S already has a custom binding, assign
 Snooze an available shortcut or use its visible action and record that binding. Start with one idle row such as
 `claude-bare`, one permission row and one busy row. Use the guest-only live transitions
@@ -484,14 +485,29 @@ off so terminal focus is easy to observe. Allow each hook update to arrive befor
    Snooze… or Edit snooze…. Check the editor targets the selected or clicked row as
    appropriate, including after selection changes, and saving preserves terminal focus.
    The same empty/prefilled editor and Cancel/Escape behavior apply to both surfaces.
+   In each editor, check the Quick Snooze legend fits and press `⌃M`, `⌃H`, and `⌃D` in turn,
+   reopening between shortcuts.
+   Each saves immediately for 1 minute, 1 hour, or 1 local calendar day from the key press,
+   including when Clear snooze is selected or another editor control has keyboard focus.
+   Check regular text editing and typing these letters without Control. Rebind one Quick Snooze
+   shortcut in Settings > Shortcuts, check the updated legend and matching shortcut in each editor,
+   clear it to verify the action becomes unbound, record it again, then restore its binding.
+   Check that a plain letter, Command-V, and Control-C are rejected for Quick Snooze. Press a Quick
+   Snooze shortcut while composing marked text and check
+   the editor stays open. Finish composition and verify the shortcut saves normally again.
 4. In Settings > General > Backburner, enable Clear snooze when session starts working
-   (default on). Snooze an idle session, activate it explicitly and send a fresh prompt;
-   the deadline clears when work starts. Disable the setting, snooze it again, send
-   work and wait for completion: clock/deadline remains visible in Working and returns
-   to Backburner after completion. Let a short snooze (`1m`) run out on a waiting row
-   and check normal eligibility and removal of the clock. Repeat while work continues;
-   expiry removes the clock without interrupting the busy phase. Restore settings
-   and clear remaining test snoozes.
+   (default on). In a fresh or upgraded guest check Notify when session is automatically unsnoozed
+   starts enabled before changing it, and verify an explicit off choice survives relaunch.
+   In Settings > General > Notifications, enable Notify when session is
+   automatically unsnoozed and confirm macOS notifications are allowed. Snooze an idle session,
+   activate it explicitly and send a fresh prompt. The deadline clears when work starts and a
+   Session Unsnoozed notification shows the session name. Disable the clear-on-work setting,
+   snooze it again, send work and wait for completion. The clock/deadline remains visible in
+   Working and returns to Backburner after completion. Let a short snooze (`1m`) run out on a
+   waiting row and check normal eligibility, removal of the clock and a Session Unsnoozed
+   notification. Repeat while work continues. Expiry removes the clock and sends the same
+   notification without interrupting the busy phase. Restore settings and clear remaining test
+   snoozes.
 
 ### Full native and lifecycle matrix
 
@@ -510,19 +526,35 @@ baselines and unavailable guest input methods or sleep controls as blocked check
 | S02 resolution | Try `2`, `2 h`, `next m`, `a week`, `tomorrow at 14:30`, a future ISO date, and a future locale-formatted date, optionally with time. On a snoozed row try `0m`, `-1h`, `2020-01-01`, `2099-02-30`, arbitrary invalid text and a valid `1m` preview left open until past | Suggestions and labels resolve to concrete local dates, date-only at 09:00. Valid preview matches the saved deadline. Invalid/past input cannot save or fall back to Clear; an elapsed suggestion is refused with feedback. Correcting input recovers |
 | S03 focus policy | Enable Go to Next on Backburner with another idle row available. Snooze the focused terminal through its global panel, then edit/clear through the monitor. Repeat with setting off | Global set advances only with option enabled and original conversation still focused. Clear and list edits are quiet. Explicit activation of snoozed row still works |
 | S04 presentation | Compare waiting and busy snoozed rows with unsnoozed equivalents in Fair/Prio and Static/Grouped, narrowest monitor size and popover, with long titles/details, stats, Hide and Prio markers and SSH actions where available. Open panel on shortest usable guest display. Enable VoiceOver and navigate with arrows, Tab and VoiceOver controls | State badge and actions remain accessible with no overlap; compact clock/deadline and full accessible/help deadline remain available even while busy. Suggestions scroll, footer fits; VoiceOver identifies Snooze until, selected suggestion including date/time, Clear snooze, Cancel/Back and visible deadline. Arrow selection is announced |
-| S05 new work | Repeat Debug step 4, including permission-to-working, snooze set while busy, subsequent tool activity in the same turn, and later fresh prompt. Use both preference values | Enabled clears on new work, not repeated activity in the same turn; disabled retains deadline through real work, compacting and permission/idle, with correct badge and stats |
-| S06 explicit disposition | Set one indefinite Backburner and one timed snooze, including a busy timed row in a repeat. Press monitor H (Reactivate All); repeat using global `⇧⌘H`. Select timed row and press `⇧L` or context Reactivate; re-snooze and use L to backburner | All clears indefinite only. Selected clears timed and restores actual phase, including busy. Manual Backburner replaces timed choice with indefinite and removes deadline |
-| S07 expiry and attention | Set short deadlines on idle, permission and busy rows; leave monitor/popover closed. With notifications enabled and a working tracked terminal focused, enable Auto-restart and ensure eligible queue empty before a visible waiting expiry. Repeat with another eligible row already present and with the expiring row hidden; mark one expiring row Prio | Waiting expiry restores normal queue placement and flags; idle/permission notification follows respective preference, and Auto-restart follows ordinary empty-queue/focus rules. Busy/hidden expiry is quiet. Show Hidden does not make hidden rows eligible. No duplicate reminders. Disable prefs and repeat to check suppressed attention |
+| S05 new work | Repeat Debug step 4, including permission-to-working, snooze set while busy, subsequent tool activity in the same turn, and later fresh prompt. Use both clear-on-work and automatic-unsnooze notification preference values; repeat with a hidden row. After clearing, let the session transition to idle or permission with the corresponding ordinary notification setting on, then repeat with it off | Clear-on-work enabled clears on new work, leaving repeated same-turn activity snoozed. Disabled retains deadline through real work, compacting and permission/idle, with correct badge and stats. Live new-work clear gives one Session Unsnoozed notification for a visible conversation when its notification preference is on. The hidden row and disabled notification case are quiet. Later actual idle/permission transitions follow their own preferences |
+| S06 explicit disposition | Set one indefinite Backburner and one timed snooze, including a busy timed row in a repeat. Press monitor H (Reactivate All); repeat using global `⇧⌘H`. Select timed row and press `⇧L` or context Reactivate; re-snooze and use L to backburner | All clears indefinite only. Selected clears timed and restores actual phase, including busy. Manual Backburner replaces timed choice with indefinite and removes deadline. Explicit clearing is quiet |
+| S07 expiry and attention | Set short deadlines on idle, permission and busy rows; leave monitor/popover closed. With notifications enabled and a working tracked terminal focused, enable Auto-restart and ensure eligible queue empty before a visible waiting expiry. Repeat with another eligible row already present and with the expiring row hidden; mark one expiring row Prio. Repeat with automatic-unsnooze notifications on and idle/permission notifications off, then with the opposite preference values | Waiting expiry restores normal queue placement and flags. Visible live expiry, including busy expiry, produces one Session Unsnoozed notification per conversation with the session name when enabled. With automatic-unsnooze notifications disabled, expiry is quiet even if idle and permission notifications are on. No duplicate reminders. Auto-restart follows ordinary empty-queue/focus rules independently of notifications. Hidden expiry is quiet even with Show Hidden on |
 | S08 relaunch | Snooze two unchanged ingest-backed idle rows for different future times (e.g. 1m and 15m), quit guest Juggler before the short one is due, and reopen after it passes while the other is still future. Keep processes running and confirm restore enabled | Short snooze disappears quietly on startup; future snooze persists with same deadline, later expires normally without needing an open view. No indefinite backburner created |
-| S09 wake and clock | Snooze a waiting and a busy row for 1m; put the guest to sleep across deadline, then wake (if supported). Repeat in guest with a backward clock adjustment before deadline followed by a forward adjustment past it. Record actual pre/post wall times; restore automatic time/date in guest | Wake/forward change reconcile due snoozes once, using current actual phase. Backward change keeps future deadlines scheduled until due. Normal attention only for eligible live waiting expiry |
+| S09 wake and clock | Snooze a waiting and a busy row for 1m; put the guest to sleep across deadline, then wake (if supported). Repeat in guest with a backward clock adjustment before deadline followed by a forward adjustment past it. Record actual pre/post wall times; restore automatic time/date in guest | Wake/forward change reconcile due snoozes once, using current actual phase. Backward change keeps future deadlines scheduled until due. Session Unsnoozed notifications follow the automatic-unsnooze preference for live visible waiting and busy rows. Auto-restart remains limited to eligible waiting expiry under its normal rules |
 
-For S07–S09, consider absolute deadline previews against the guest's clock and notification
+For S05 and S07–S09, consider absolute deadline previews against the guest's clock and notification
 preferences/permissions. Keep automatic activation disabled for unrelated cases. Do not adjust
 the host clock for S09; use the guest's Date & Time settings only if the disposable clone supports
 the experiment. Internal timer callback races, identity replacement, replay and migration,
 and exact persistence batching are covered by hostless tests; the manual matrix verifies
 observable native behavior. Record observed results separately using the existing evidence
 procedure below; note which keyboard/input/notification/lifecycle paths could actually be tested.
+
+## Scrollbar verification
+
+Use the existing session fixtures and resize the monitor and Settings to make content overflow.
+Check both Light and Dark appearance and the guest's automatic and always-visible scroll bar
+preferences. Restore those preferences when finished.
+
+- In the monitor, scroll in Fair, Prio, Static and Grouped modes. Drag the thumb, use the
+  mouse wheel or trackpad, move the keyboard selection and switch queue modes. The thumb and
+  track have square ends, and scrolling and selection reveal follow the ordinary rules.
+- Repeat with an overflowing popover and the snooze suggestion list, including reopening both.
+- Check the Settings tabs (including Logs), onboarding, integration setup sheets and the SSH
+  guide at a size that requires scrolling. Resizing and switching tabs keeps the same scrollbar
+  appearance, and the system-controlled visibility and native drag behavior continue to work.
+
+The app owner can repeat these visual checks with their own Debug app and tracked sessions.
 
 ## Sanitize and record
 

@@ -64,6 +64,12 @@ orientation and entry points, not a per-file inventory (that would drift):
 - **`Views/`**: SwiftUI: menu-bar popover, session-monitor window, settings, onboarding, and
   the stats/beacon UI.
 
+Apply `.squareWindowScrollbars()` at the root of each window, sheet, or popover.
+[SquareScroller](../../juggler/Views/SquareScroller.swift) coordinates one pending installation
+per hosting window, including nested and recreated scroll views. The subclass draws the native knob
+and track rectangles in overlay and legacy styles, retaining AppKit's scroll geometry, tracking,
+visibility, and appearance preferences.
+
 See Topic Documentation below for per-subsystem deep dives, and the code for the exhaustive
 file list.
 

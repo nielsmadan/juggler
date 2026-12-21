@@ -20,7 +20,11 @@ nonisolated struct SnoozeEditorDraft {
         selectedIndex.flatMap { suggestions.indices.contains($0) ? suggestions[$0] : nil }
     }
 
-    func choiceForSubmission(now: Date) -> SnoozeChoice? {
+    func choiceForSubmission(now: Date, quickDuration: SnoozeEditorAction? = nil) -> SnoozeChoice? {
+        if let quickDuration {
+            return SnoozeDateParser.parse(quickDuration.durationInput, now: now, calendar: calendar, locale: locale)
+                .map(SnoozeChoice.until)
+        }
         guard let choice = selected?.choice, choice.isValid(at: now) else { return nil }
         return choice
     }

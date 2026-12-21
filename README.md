@@ -72,7 +72,7 @@ Upgrades and ordinary reinstalls preserve integrations. Other tools' hooks and s
 - **Global hotkeys** - Cycle forward, backward, backburner, reactivate, toggle UI - all from any app, all customizable
 - **Tab & pane highlighting** - One highlight color is active at a time; it advances each cycle and always matches between the monitor and the terminal tab/pane
 - **Quick orientation** - Briefly flash the name of the session in the middle of the screen, immediately see where you are.
-- **Notifications** - Native macOS alerts when a session goes idle or needs permission. Click to jump there
+- **Notifications** - Native macOS alerts when a session goes idle, needs permission or is automatically unsnoozed. Click to jump there
 - **Menu bar & monitor** - Popover for a quick glance. Full session monitor window with jugglery animations and stats
 - **Queue modes** - Fair (round-robin), Priority (most recent first), Static (creation order), or Grouped (by window)
 - **Permission-first queue** - Optionally keep quick permission decisions ahead of ordinary idle sessions
@@ -124,6 +124,9 @@ session and press `S`. You can also use **Snooze…** in the popover's row conte
 a Snooze row button in Settings. The editor starts empty with suggestions, including 15 minutes
 and tomorrow at 9am. Type a deadline such as `1h 30m`, `tomorrow at 2pm`, or `next Monday`,
 check the preview, and press Return. Dates without a time default to 9am local time.
+In the editor, `⌃M`, `⌃H`, and `⌃D` immediately set or replace a snooze for 1 minute,
+1 hour, and 1 day respectively. The Quick Snooze legend shows the current bindings, which
+can be customized in Settings → Shortcuts.
 
 A clock and deadline mark snoozed rows. To clear a snooze, press `S` again and Return (the
 literal **Clear snooze** is selected), or use `Shift+L` in the session list. Typing over the
@@ -132,9 +135,12 @@ Reactivate All leaves timed snoozes scheduled.
 
 Snoozes follow conversations across restarts. By default they clear when the agent starts new
 work. Turn off **Clear snooze when session starts working** in Settings → General → Backburner
-to retain the deadline through work. When a snooze expires while Juggler is running, waiting
-sessions can notify you and rejoin the cycle. See [Snooze](docs/features/cycle-sessions.md#snooze)
-for date syntax, notifications and expiry behavior.
+to retain the deadline through work. Waiting sessions rejoin the cycle when their snooze
+expires. By default, Juggler sends a **Session Unsnoozed** notification when a visible, live
+session's deadline expires or new work automatically clears its snooze, including while busy. Turn off
+**Notify when session is automatically unsnoozed** in Settings → General → Notifications to
+silence these alerts. See [Snooze](docs/features/cycle-sessions.md#snooze) for date syntax,
+notifications and expiry behavior.
 
 ## Compatibility
 

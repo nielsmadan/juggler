@@ -18,8 +18,7 @@ actor HookServer {
     private var reconciliationWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     private var hasConnectedToITerm2 = false
     private var warnedEmptySessionSources: Set<String> = []
-    /// Hooklinesinker binding IDs already handled live before hydration ran, so a live event
-    /// racing hydration can't have a stale stored record replayed over it. Cleared once hydrated.
+    /// Keep handled binding IDs until hydration completes to prevent stale snapshots from overwriting live updates.
     private var bindingsHandledLive: Set<String> = []
     private var hasHydrated = false
     private var workGeneration = 0
@@ -32,7 +31,7 @@ actor HookServer {
     private let terminalBridgeRegistry: TerminalBridgeRegistry
     private let willProcessQueuedAction: (@Sendable () async -> Void)?
     private let loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)?
-    private let notificationSink: SessionStateNotificationDelivery.Sink?
+    private let notificationSink: SessionNotificationDelivery.Sink?
     private let notificationManager: NotificationManager?
     private var suppressedCodexPermissionBindings: Set<String> = []
     private var codexIgnorePermissionEvents: Bool {
@@ -45,7 +44,7 @@ actor HookServer {
         terminalBridgeRegistry: TerminalBridgeRegistry = .shared,
         willProcessQueuedAction: (@Sendable () async -> Void)? = nil,
         loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)? = nil,
-        notificationSink: SessionStateNotificationDelivery.Sink? = nil,
+        notificationSink: SessionNotificationDelivery.Sink? = nil,
         notificationManager: NotificationManager? = nil
     ) {
         self.sessionManager = sessionManager
@@ -261,7 +260,7 @@ actor HookServer {
             }
         }
 
-        // No Content-Length header — assume body is complete once we have the separator
+        // Without a parseable Content-Length, assume the body is complete once the header separator arrives.
         return true
     }
 
@@ -275,8 +274,6 @@ actor HookServer {
         try? JSONDecoder().decode(UnifiedHookPayload.self, from: Data(body.utf8))
     }
 
-    /// A protocol-v1 body also satisfies `UnifiedHookPayload` (both carry `agent` and `event`),
-    /// so this must be tried first — the `protocol` field is the discriminator.
     func decodeStatusPayload(_ body: String) -> HooklinesinkerStatus? {
         guard let status = try? JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(body.utf8)),
               status.protocol == HooklinesinkerStatus.supportedProtocol
@@ -419,7 +416,7 @@ actor HookServer {
 
     // MARK: - Protocol-v1 status ingress
 
-    // Skip bindings seen live or suppressed by Remove when replaying the launch snapshot.
+    // Keep dismissed rows hidden during hydration until their bindings report new activity.
     func hydrate(_ statuses: [HooklinesinkerStatus]) async {
         let hiddenByUser = await MainActor.run {
             Set(statuses.filter { sessionManager.isHiddenFromHydration($0) }.map(\.bindingId))
@@ -445,8 +442,7 @@ actor HookServer {
         bindingsHandledLive.removeAll()
     }
 
-    /// Hydrates from a snapshot, then drops hidden bindings it no longer lists. A snapshot that
-    /// may have missed ledger records keeps them all, since a dropped binding would reappear.
+    /// Prune removal records only after a complete ledger read to keep dismissed rows hidden across partial snapshots.
     func hydrate(from snapshot: HooklinesinkerSessions) async {
         await hydrate(snapshot.statuses)
         guard snapshot.listsEveryLedgerRecord else { return }
@@ -759,7 +755,7 @@ actor HookServer {
     private func notificationContext(before: SessionState?) -> HookNotificationContext {
         HookNotificationContext(
             previousState: before,
-            delivery: SessionStateNotificationDelivery(notificationManager: notificationManager, sink: notificationSink)
+            delivery: SessionNotificationDelivery(notificationManager: notificationManager, sink: notificationSink)
         )
     }
 

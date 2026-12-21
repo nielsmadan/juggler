@@ -17,6 +17,7 @@ nonisolated enum AppStorageKeys {
     // Notifications
     static let notifyOnIdle = "notifyOnIdle"
     static let notifyOnPermission = "notifyOnPermission"
+    static let notifyOnUnsnooze = "notifyOnUnsnooze"
     static let playSound = "playSound"
 
     static let enableStats = "enableStats"
@@ -27,10 +28,11 @@ nonisolated enum AppStorageKeys {
     static let statsBarColorGreen = "statsBarColorGreen"
     static let statsBarColorBlue = "statsBarColorBlue"
 
-    // Session list highlighting
+    // Session list presentation and shortcut migration
     static let useCyclingColors = "useCyclingColors"
     static let showShortcutHelper = "showShortcutHelper"
     static let migratedSnoozeShortcut = "migratedSnoozeShortcut"
+    static let migratedQuickSnoozeShortcuts = "migratedQuickSnoozeShortcuts"
 
     // Session Monitor rows
     static let monitorShowFolderPath = "monitorShowFolderPath"

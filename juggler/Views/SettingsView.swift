@@ -43,6 +43,7 @@ struct SettingsView: View {
                     Label("Logs", systemImage: "doc.text")
                 }
         }
+        .squareWindowScrollbars()
         .frame(
             minWidth: SettingsLayout.minimumContentSize.width,
             minHeight: SettingsLayout.minimumContentSize.height
@@ -59,6 +60,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppStorageKeys.restoreRunningSessionsAtLaunch) private var restoreRunningSessionsAtLaunch = true
     @AppStorage(AppStorageKeys.notifyOnIdle) private var notifyOnIdle = true
     @AppStorage(AppStorageKeys.notifyOnPermission) private var notifyOnPermission = true
+    @AppStorage(AppStorageKeys.notifyOnUnsnooze) private var notifyOnUnsnooze = true
     @AppStorage(AppStorageKeys.playSound) private var playSound = false
     @AppStorage(AppStorageKeys.enableStats) private var enableStats = true
     @AppStorage(AppStorageKeys.statsUseCyclingColors) private var statsUseCyclingColors = true
@@ -208,6 +210,7 @@ struct GeneralSettingsView: View {
             Section("Notifications") {
                 Toggle("Notify when session becomes idle", isOn: $notifyOnIdle)
                 Toggle("Notify when session needs permission", isOn: $notifyOnPermission)
+                Toggle("Notify when session is automatically unsnoozed", isOn: $notifyOnUnsnooze)
                 Toggle("Play sound", isOn: $playSound)
             }
 
@@ -425,6 +428,7 @@ struct IntegrationSettingsView: View {
                 toolsForm
             }
         }
+
         .sheet(isPresented: $showingSSHSheet) {
             SSHSettingsSheet()
         }
@@ -929,8 +933,7 @@ struct IntegrationSettingsView: View {
     // MARK: - WezTerm
 
     private func checkWezTermStatus() {
-        // Use the bridge's own resolution (fixed paths + PATH) so the status can't disagree
-        // with what the bridge would actually run.
+        // Match the bridge's CLI search locations so PATH-only installations appear in Settings.
         wezTermCliFound = WezTermBridge.locateCLI() != nil
     }
 
@@ -961,7 +964,7 @@ struct IntegrationSettingsView: View {
         isConfiguringTmux = false
     }
 
-    // MARK: - OpenCode Plugin
+    // MARK: - OpenCode and Pi Integrations
 
     private func installOpenCodePlugin() {
         isInstallingOpenCodePlugin = true
@@ -1034,6 +1037,7 @@ struct ShortcutsSettingsView: View {
                 presentation: .embedded,
                 showsDescriptions: true
             )
+            SnoozeShortcutSettingsView()
         }
         .formStyle(.grouped)
     }
@@ -1216,6 +1220,7 @@ private struct SSHSettingsSheet: View {
 
             SSHSettingsView()
         }
+        .squareWindowScrollbars()
         .frame(minWidth: 560, minHeight: 400, idealHeight: 540)
     }
 }
@@ -1318,6 +1323,7 @@ struct SSHSettingsView: View {
             }
             .padding()
         }
+
         .onAppear(perform: checkSSHConfig)
     }
 
@@ -1403,7 +1409,7 @@ struct SSHSettingsView: View {
                     attributes: [.posixPermissions: 0o700]
                 )
             }
-            // OpenSSH refuses to read configs from a directory with looser perms.
+            // OpenSSH recommends owner-only permissions for ~/.ssh.
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sshDir.path)
 
             // Don't use `try?` here: a decode failure would silently treat the file as empty

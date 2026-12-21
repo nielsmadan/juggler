@@ -1,8 +1,3 @@
-//
-//  KittySetupView.swift
-//  Juggler
-//
-
 import SwiftUI
 
 struct KittySetupView: View {
@@ -127,6 +122,7 @@ struct KittySetupView: View {
                 }
             }
         }
+        .squareWindowScrollbars()
         .padding()
         .onAppear {
             kitty.refresh()

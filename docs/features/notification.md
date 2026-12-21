@@ -20,6 +20,26 @@ Triggered when a session requests user permission to proceed.
 - **Body:** Session display name
 - **When:** Claude needs approval for a tool use or action
 
+### Session Unsnoozed
+
+Triggered when a visible conversation's timed snooze ends automatically.
+
+- **Title:** "Session Unsnoozed"
+- **Body:** Session display name
+- **When:** A live snooze deadline expires, including while the session is busy, or a live hook clears snooze on verified new work
+
+Each automatic unsnooze sends at most one notification per conversation. Live expiry
+processes eligible waiting rows in queue order before busy rows. The automatic-unsnooze
+preference controls this alert independently of idle and permission preferences. Disabling it
+keeps the unsnooze transition quiet even when idle and permission alerts are on. Later actual
+idle or permission transitions follow their own preferences. All notification types share the
+sound setting. Automatic clears of hidden conversations, offline expiry, startup and explicit
+clears (including via scripts) are quiet. New-work clears inferred from snapshots, an arriving
+row's already-overdue snooze, and expiry of the incoming reconciled row are quiet. An expiry
+batch triggered by reconciliation can still notify for other due live rows, including a
+duplicate of the reconciled conversation. Eligible waiting expiry can independently trigger
+Auto-restart if the waiting queue was empty, subject to normal focus checks.
+
 ## Settings
 
 All notification settings are in **Settings > General > Notifications**:
@@ -28,7 +48,8 @@ All notification settings are in **Settings > General > Notifications**:
 |---------|---------|-------------|
 | Notify when session becomes idle | On | Send notification on idle state |
 | Notify when session needs permission | On | Send notification on permission state |
-| Play sound | On | Play system sound with notifications |
+| Notify when session is automatically unsnoozed | On | Send notification on automatic unsnooze |
+| Play sound | Off | Play system sound with notifications |
 
 ## Behavior
 
@@ -36,10 +57,6 @@ All notification settings are in **Settings > General > Notifications**:
   or waiting for permission does not notify again when its agent reports the same state (for example
   while a subagent keeps working during a permission prompt)
 - Backburnered, snoozed and hidden sessions do not trigger notifications, even with Show Hidden on
-- Live [snooze expiry](cycle-sessions.md#snooze) can send the ordinary idle or permission notification
-  once per eligible conversation in queue order, respecting the corresponding preference and sound setting.
-  Auto-restart can also run if the waiting queue was empty. Startup expiry and explicit clearing are quiet;
-  busy, hidden and offline conversations do not alert.
 - Clicking a notification activates the corresponding session in the terminal (iTerm2, Kitty, or WezTerm)
 - A global hotkey (Shift+Cmd+E by default) jumps to the session from the most recent notification, even after the banner is dismissed
 - Notifications respect macOS Do Not Disturb settings

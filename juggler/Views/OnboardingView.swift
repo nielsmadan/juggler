@@ -68,6 +68,7 @@ struct OnboardingView: View {
             }
             .padding()
         }
+        .squareWindowScrollbars()
         .frame(width: 500, height: 700)
     }
 }

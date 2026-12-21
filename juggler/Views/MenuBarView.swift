@@ -125,10 +125,11 @@ struct MenuBarView: View {
                 .padding(.vertical, 6)
             }
         }
+        .squareWindowScrollbars()
         .frame(width: 280)
-        .background(WindowAccessor { window in
+        .background(WindowAccessor { window, isKey in
             controller.ownWindow = window
-            isPopoverKey = window?.isKeyWindow == true
+            isPopoverKey = isKey
         })
         .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext,
                                   isActive: isPopoverKey && controller.acceptsShortcuts) { action, _ in
@@ -179,20 +180,9 @@ struct MenuBarView: View {
         .onAppear {
             controller.ownerLabel = "MenuBar"
             controller.syncPopoverSelection(sessionManager: sessionManager)
-            isPopoverKey = controller.ownWindow?.isKeyWindow ?? true
         }
         .onChange(of: presentation.showCount) {
             controller.syncPopoverSelection(sessionManager: sessionManager)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            if let window = notification.object as? NSWindow, window === controller.ownWindow {
-                isPopoverKey = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
-            if let window = notification.object as? NSWindow, window === controller.ownWindow {
-                isPopoverKey = false
-            }
         }
         .onChange(of: queueOrderMode) {
             sessionManager.applyQueueOrderSettings()

@@ -27,6 +27,150 @@ struct ShortcutActionsTests {
         #expect(shared.entries.map(\.actionID) == SessionListAction.allCases.map(\.rawValue))
     }
 
+    @Test func quickSnoozeLegendUsesTheRegisteredContext() throws {
+        let center = ShortcutCenter.shared
+        let context = center.snoozeEditorContext
+        let group = try #require(center.registry.bindings(for: [context.id]).groups.first)
+        #expect(String(localized: group.displayName) == "Quick Snooze")
+        #expect(group.entries.map(\.actionID) == SnoozeEditorAction.allCases.map(\.rawValue))
+        #expect(group.entries.map(\.effectiveShortcuts) == SnoozeEditorAction.allCases
+            .map { context.shortcuts(for: $0) })
+    }
+
+    @Test func quickSnoozeOverridesCanReuseBindingsFromBothInactiveContexts() throws {
+        let defaults = TestDefaults.fresh()
+        let center = ShortcutCenter.shared
+        let list = ShortcutContext<SessionListAction>(center.sessionListContext.id)
+        let monitor = ShortcutContext<SessionMonitorAction>(center.sessionMonitorContext.id)
+        let snooze = ShortcutContext<SnoozeEditorAction>(center.snoozeEditorContext.id)
+        let registry = ShortcutCenter.makeRegistry(contexts: [list, monitor, snooze], defaults: defaults)
+
+        #expect(snooze.shortcuts(for: .minute) == [Shortcut("ctrl+m")])
+        #expect(snooze.shortcuts(for: .hour) == [Shortcut("ctrl+h")])
+        #expect(snooze.shortcuts(for: .day) == [Shortcut("ctrl+d")])
+        #expect(SnoozeEditorAction.allCases.allSatisfy { !$0.definition.allowsKeyRepeat })
+
+        let listShortcut = Shortcut("ctrl+shift+1")
+        let monitorShortcut = Shortcut("ctrl+shift+2")
+        list.setShortcuts([listShortcut], for: .snooze)
+        monitor.setShortcuts([monitorShortcut], for: .toggleSelectedHidden)
+        snooze.setShortcuts([listShortcut], for: .minute)
+        snooze.setShortcuts([monitorShortcut], for: .hour)
+        let entries = try #require(registry.bindings(for: [snooze.id]).groups.first?.entries)
+        let minute = try #require(entries.first { $0.actionID == SnoozeEditorAction.minute.rawValue })
+        let hour = try #require(entries.first { $0.actionID == SnoozeEditorAction.hour.rawValue })
+        #expect(minute.effectiveShortcuts == [listShortcut])
+        #expect(hour.effectiveShortcuts == [monitorShortcut])
+        #expect(minute.isCustomized)
+        #expect(hour.isCustomized)
+        #expect([minute, hour].allSatisfy { entry in
+            !entry.conflicts.contains { conflict in
+                if case .duplicate = conflict { return true }
+                return false
+            }
+        })
+        let competing = Shortcut("ctrl+shift+3")
+        list.setShortcuts([competing], for: .rename)
+        monitor.setShortcuts([competing], for: .toggleSelectedPrioritized)
+        #expect(registry.conflicts.contains { conflict in
+            if case let .duplicate(occurrences) = conflict {
+                return Set(occurrences.map(\.contextID)) == [list.id, monitor.id]
+            }
+            return false
+        })
+        #expect(registry.flushPendingSave())
+    }
+
+    @Test(arguments: SnoozeEditorAction.allCases)
+    func quickSnoozeUpgradeLeavesExistingGlobalBindingsIntact(action: SnoozeEditorAction) throws {
+        let defaults = TestDefaults.fresh(action.rawValue)
+        let store = UserDefaultsStore(defaults: defaults)
+        defaults.set(true, forKey: AppStorageKeys.migratedSnoozeShortcut)
+        let shortcut = try #require(action.definition.defaultShortcuts.first)
+        try store.save(RawState(overrides: ["global": ["reactivateAll": [shortcut]]]))
+        let global = ShortcutContext<GlobalAction>(global: "global") { _, _ in }
+        let snooze = ShortcutContext<SnoozeEditorAction>("snoozeEditor")
+        let registry = ShortcutCenter.makeRegistry(contexts: [global, snooze], defaults: defaults)
+        #expect(global.shortcuts(for: .reactivateAll) == [shortcut])
+        #expect(snooze.shortcuts(for: action).isEmpty)
+        #expect(try store.load().overrides[snooze.id]?[action.rawValue] == [])
+        #expect(defaults.bool(forKey: AppStorageKeys.migratedQuickSnoozeShortcuts))
+        withExtendedLifetime(registry) {}
+    }
+
+    @Test func quickSnoozeMigrationPreservesExplicitOverrideAndDoesNotRerunAfterReset() throws {
+        let defaults = TestDefaults.fresh()
+        let store = UserDefaultsStore(defaults: defaults)
+        let existing = Shortcut("ctrl+h")
+        try store.save(RawState(overrides: [
+            "global": ["reactivateAll": [existing]], "snoozeEditor": ["hour": [existing]]
+        ]))
+        let global = ShortcutContext<GlobalAction>(global: "global") { _, _ in }
+        let snooze = ShortcutContext<SnoozeEditorAction>("snoozeEditor")
+        let registry = ShortcutCenter.makeRegistry(contexts: [global, snooze], defaults: defaults)
+        #expect(snooze.shortcuts(for: .hour) == [existing])
+        snooze.reset(.hour)
+        #expect(registry.flushPendingSave())
+        let restoredGlobal = ShortcutContext<GlobalAction>(global: "global") { _, _ in }
+        let restoredSnooze = ShortcutContext<SnoozeEditorAction>("snoozeEditor")
+        let restored = ShortcutCenter.makeRegistry(contexts: [restoredGlobal, restoredSnooze], defaults: defaults)
+        #expect(restoredSnooze.shortcuts(for: .hour) == [existing])
+        #expect(SnoozeShortcutPolicy.isShadowed(existing, by: restoredGlobal.shortcuts(for: .reactivateAll)))
+        withExtendedLifetime(restored) {}
+    }
+
+    @Test func quickSnoozeBindingCanBeClearedAndRecordedAgain() throws {
+        let defaults = TestDefaults.fresh()
+        let context = ShortcutContext<SnoozeEditorAction>("snoozeEditor")
+        let registry = ShortcutCenter.makeRegistry(contexts: [context], defaults: defaults)
+        let cleared = try SnoozeShortcutPolicy.replacingBinding(at: 0, in: context.shortcuts(for: .minute),
+                                                                with: nil, globalShortcuts: [],
+                                                                otherQuickShortcuts: []).get()
+        context.setShortcuts(cleared, for: .minute)
+        #expect(context.shortcuts(for: .minute).isEmpty)
+        #expect(registry.flushPendingSave())
+        let restored = ShortcutContext<SnoozeEditorAction>("snoozeEditor")
+        let restoredRegistry = ShortcutCenter.makeRegistry(contexts: [restored], defaults: defaults)
+        #expect(restored.shortcuts(for: .minute).isEmpty)
+        let shortcut = Shortcut("ctrl+1")
+        guard case let .discrete(binding) = shortcut else {
+            Issue.record("Expected a discrete shortcut")
+            return
+        }
+        let assigned = try SnoozeShortcutPolicy.replacingBinding(at: 0, in: restored.shortcuts(for: .minute),
+                                                                 with: binding, globalShortcuts: [],
+                                                                 otherQuickShortcuts: []).get()
+        restored.setShortcuts(assigned, for: .minute)
+        #expect(restored.shortcuts(for: .minute) == [shortcut])
+        restored.reset(.minute)
+        #expect(restored.shortcuts(for: .minute) == [Shortcut("ctrl+m")])
+        #expect(restoredRegistry.flushPendingSave())
+    }
+
+    @Test(arguments: ["ctrl+m", "ctrl+h", "ctrl+d", "cmd+shift+1", "ctrl+1 ctrl+2"])
+    func quickSnoozeAcceptsShortcutsThatWorkDuringEditing(shortcut: String) throws {
+        #expect(try SnoozeShortcutPolicy.editorIssue(for: Shortcut(ascii: shortcut)) == nil)
+    }
+
+    @Test(arguments: ["s", "opt+s", "return", "tab"])
+    func quickSnoozeRequiresBindingsThatWorkDuringEditing(shortcut: String) throws {
+        #expect(try SnoozeShortcutPolicy.editorIssue(for: Shortcut(ascii: shortcut)) == .textFocus)
+    }
+
+    @Test(arguments: ["ctrl+c", "cmd+v", "cmd+a", "ctrl+a", "ctrl+1 ctrl+c", "cmd+left"])
+    func quickSnoozeReservesNativeEditingAndCancellation(shortcut: String) throws {
+        #expect(try SnoozeShortcutPolicy.editorIssue(for: Shortcut(ascii: shortcut)) == .editorCommand)
+    }
+
+    @Test func quickSnoozeRejectsGlobalAndOtherQuickBindingConflicts() {
+        let global = Shortcut("ctrl+1")
+        let chord = Shortcut("ctrl+1 ctrl+2")
+        #expect(SnoozeShortcutPolicy.issue(for: chord, globalShortcuts: [global], otherQuickShortcuts: [])
+            == .globalConflict)
+        #expect(SnoozeShortcutPolicy.issue(for: global, globalShortcuts: [], otherQuickShortcuts: [chord])
+            == .quickSnoozeConflict)
+    }
+
     @Test func monitorPointerHintsUseTheMonitorContext() {
         let context = ShortcutContext<SessionMonitorAction>("sessionMonitor")
         let registry = ShortcutRegistry(contexts: [context])

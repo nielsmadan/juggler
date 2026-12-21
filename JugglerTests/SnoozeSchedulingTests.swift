@@ -114,11 +114,12 @@ private final class SnoozeSchedulingFixture {
     }
 
     func status(_ pane: String, conversation: String? = nil, phase: SessionState = .idle,
-                event: String = "Stop", bindingID: String? = nil) throws -> HooklinesinkerStatus {
+                event: String = "Stop", bindingID: String? = nil, turns: Int? = nil) throws -> HooklinesinkerStatus {
         let json = TestFixtures.statusJSON(
             bindingId: bindingID ?? pane, agent: "codex", event: event,
             phase: phase.rawValue, observedAt: clock.now.formatted(.iso8601),
-            sessionID: conversation ?? pane, cwd: "/test/\(pane)", terminalSessionID: pane
+            sessionID: conversation ?? pane, cwd: "/test/\(pane)", terminalSessionID: pane,
+            activity: turns.map { "{\"turns\":\($0)}" }
         )
         return try JSONDecoder().decode(HooklinesinkerStatus.self, from: Data(json.utf8))
     }
@@ -140,11 +141,12 @@ private final class SnoozeSchedulingFixture {
 @MainActor
 struct SnoozeSchedulingTests {
     private func configure(
-        idle: Bool = true, permission: Bool = true, autoRestart: Bool = false,
+        idle: Bool = true, permission: Bool = true, unsnooze: Bool? = true, autoRestart: Bool = false,
         mode: QueueOrderMode = .fair, permissionFirst: Bool = false, playSound: Bool = false
     ) -> () -> Void {
         let restore = preserveDefaults(
-            AppStorageKeys.notifyOnIdle, AppStorageKeys.notifyOnPermission, AppStorageKeys.playSound,
+            AppStorageKeys.notifyOnIdle, AppStorageKeys.notifyOnPermission, AppStorageKeys.notifyOnUnsnooze,
+            AppStorageKeys.playSound,
             AppStorageKeys.autoRestartOnIdle, AppStorageKeys.autoAdvanceOnBusy,
             AppStorageKeys.queueOrderMode, AppStorageKeys.prioritizePermissionSessions,
             AppStorageKeys.clearSnoozeOnBusy, AppStorageKeys.codexIgnorePermissionEvents,
@@ -153,6 +155,11 @@ struct SnoozeSchedulingTests {
         let defaults = UserDefaults.standard
         defaults.set(idle, forKey: AppStorageKeys.notifyOnIdle)
         defaults.set(permission, forKey: AppStorageKeys.notifyOnPermission)
+        if let unsnooze {
+            defaults.set(unsnooze, forKey: AppStorageKeys.notifyOnUnsnooze)
+        } else {
+            defaults.removeObject(forKey: AppStorageKeys.notifyOnUnsnooze)
+        }
         defaults.set(playSound, forKey: AppStorageKeys.playSound)
         defaults.set(autoRestart, forKey: AppStorageKeys.autoRestartOnIdle)
         defaults.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
@@ -220,7 +227,7 @@ struct SnoozeSchedulingTests {
             #expect(try expired.rows().first?.state == "permission")
             #expect(fixture.manager.cyclableSessions.map(\.id) == ["pane"])
             #expect(fixture.deliveredRows == ["pane"])
-            #expect(fixture.deliveredTitles == ["Permission Required"])
+            #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
 
             controller.snoozeSelected(sessionManager: fixture.manager)
             let nextEditor = try #require(controller.sessionToSnooze)
@@ -235,7 +242,7 @@ struct SnoozeSchedulingTests {
             #expect(cleared.status == 200)
             #expect(try cleared.rows().first?.state == "permission")
             #expect(try cleared.rows().first?.snoozedUntil == nil)
-            #expect(fixture.deliveredTitles == ["Permission Required"])
+            #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
             #expect(fixture.deliveredRows == [nil])
             #expect(clock.activeDelays.isEmpty)
         } catch {
@@ -279,7 +286,7 @@ struct SnoozeSchedulingTests {
         #expect(manager.sessions.first?.state == .permission)
         #expect(manager.dispositionStore.disposition(for: target.agentSessionIdentity) == .empty)
         #expect(manager.cyclableSessions.map(\.id) == ["pane"])
-        #expect(delivery.requests.map(\.content.title) == ["Permission Required"])
+        #expect(delivery.requests.map(\.content.title) == ["Session Unsnoozed"])
         let notification = try #require(delivery.requests.first)
         let notificationTarget = try #require(SessionNotificationTarget(userInfo: notification.content.userInfo))
         #expect(manager.session(for: notificationTarget)?.scriptID == target.scriptID)
@@ -541,7 +548,7 @@ struct SnoozeSchedulingTests {
         fixture.clock.now += 60
         try fixture.clock.firePending()
         #expect(fixture.deliveredRows == ["first", "second"])
-        #expect(fixture.deliveredTitles == ["Session Idle", "Permission Required"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed", "Session Unsnoozed"])
         #expect(fixture.manager.cyclableSessions.count == 2)
         #expect(fixture.clock.activeDelays.isEmpty)
     }
@@ -570,8 +577,9 @@ struct SnoozeSchedulingTests {
         #expect(try fixture.row("provisional").state == .backburner)
     }
 
-    @Test func earlyWorkWakeCancelsTimerButRepeatedCurrentWorkDoesNot() throws {
-        let restore = configure()
+    @Test(arguments: [false, true])
+    func earlyWorkWakeCancelsTimerButRepeatedCurrentWorkDoesNot(unsnooze: Bool) throws {
+        let restore = configure(unsnooze: unsnooze)
         defer { restore() }
         UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
         let fixture = SnoozeSchedulingFixture()
@@ -582,6 +590,7 @@ struct SnoozeSchedulingTests {
         clock.now = clock.start + 1
         fixture.receive("pane", state: .working, event: "PostToolUse")
         #expect(clock.timers.count == 1)
+        #expect(fixture.deliveredRows.isEmpty)
         clock.now = clock.start + 2
         fixture.receive("pane", event: "Stop")
         #expect(try fixture.row("pane").state == .backburner)
@@ -590,6 +599,169 @@ struct SnoozeSchedulingTests {
         #expect(try fixture.row("pane").state == .working)
         #expect(try fixture.row("pane").disposition == .empty)
         #expect(clock.activeDelays.isEmpty)
+        #expect(fixture.deliveredRows == (unsnooze ? ["pane"] : []))
+        #expect(fixture.deliveredTitles == (unsnooze ? ["Session Unsnoozed"] : []))
+    }
+
+    @Test(arguments: [false, true])
+    func freshPromptUnsnoozesSessionThatRemainsWorking(unsnooze: Bool) async throws {
+        let restore = configure(unsnooze: unsnooze)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
+        let fixture = SnoozeSchedulingFixture()
+        defer { fixture.manager.stopSnoozeScheduling() }
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "UserPromptSubmit"))
+        try fixture.snooze("pane", until: 60)
+
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "PostToolUse"))
+        #expect(try fixture.row("pane").state == .working)
+        #expect(try fixture.row("pane").snoozedUntil == fixture.clock.start + 60)
+        #expect(fixture.deliveredTitles.isEmpty)
+
+        fixture.clock.now += 1
+        let resumed = try fixture.status("pane", phase: .working, event: "UserPromptSubmit")
+        await fixture.server.handleStatus(resumed)
+        #expect(try fixture.row("pane").state == .working)
+        #expect(try fixture.row("pane").disposition == .empty)
+        #expect(fixture.clock.activeDelays.isEmpty)
+        let expected = unsnooze ? ["Session Unsnoozed"] : []
+        #expect(fixture.deliveredTitles == expected)
+        #expect(fixture.deliveredRows == expected.map { _ in "pane" })
+
+        await fixture.server.handleStatus(resumed)
+        fixture.clock.fire(0)
+        #expect(fixture.deliveredTitles == expected)
+        await fixture.server.stop()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func automaticWorkWakeNotifiesOncePerVisibleConversation(unsnooze: Bool, hidden: Bool) async throws {
+        let restore = configure(unsnooze: unsnooze)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
+        let fixture = SnoozeSchedulingFixture(ready: false)
+        defer { fixture.manager.stopSnoozeScheduling() }
+        try await fixture.server.hydrate([
+            fixture.status("incoming", conversation: "shared"),
+            fixture.status("peer", conversation: "shared", phase: .permission, event: "PermissionRequest")
+        ])
+        fixture.manager.finishSnoozeStartup()
+        try fixture.snooze("incoming", until: 60)
+        if hidden { fixture.manager.setSessionHidden(sessionID: "incoming", isHidden: true) }
+        fixture.clock.now += 1
+        let resumed = try fixture.status("incoming", conversation: "shared", phase: .working, event: "UserPromptSubmit")
+        await fixture.server.handleStatus(resumed)
+        #expect(try fixture.row("incoming").state == .working)
+        #expect(try fixture.row("peer").state == .permission)
+        #expect(try fixture.row("incoming").snoozedUntil == nil)
+        #expect(try fixture.row("peer").snoozedUntil == nil)
+        #expect(fixture.clock.activeDelays.isEmpty)
+        let expected = unsnooze && !hidden ? ["Session Unsnoozed"] : []
+        #expect(fixture.deliveredTitles == expected)
+        #expect(fixture.deliveredRows == expected.map { _ in "incoming" })
+
+        await fixture.server.handleStatus(resumed)
+        fixture.clock.fire(0)
+        #expect(fixture.deliveredTitles == expected)
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("incoming", conversation: "shared"))
+        #expect(fixture.deliveredTitles == expected + (hidden ? [] : ["Session Idle"]))
+        await fixture.server.stop()
+    }
+
+    @Test(arguments: [StatusSource.live, .hydration, .reconciliation])
+    func restoredSnoozeClearedByNewWorkOnlyNotifiesForLiveStatus(source: StatusSource) async throws {
+        let restore = configure()
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
+        let start = TestFixtures.date("2026-09-04T12:00:00Z")
+        let key = AgentSessionIdentity(agent: "codex", agentSessionID: "pane")
+        let store = SessionDispositionStore()
+        store.setDisposition(.init(isHidden: false, snooze: .init(
+            until: start + 60, setAt: start - 20, wasAwaitingUser: true
+        )), for: key)
+        let fixture = SnoozeSchedulingFixture(store: store)
+        defer { fixture.manager.stopSnoozeScheduling() }
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "UserPromptSubmit"),
+                                              source: source)
+        #expect(try fixture.row("pane").state == .working)
+        #expect(store.disposition(for: key) == .empty)
+        #expect(fixture.clock.activeDelays.isEmpty)
+        #expect(fixture.deliveredTitles == (source == .live ? ["Session Unsnoozed"] : []))
+        await fixture.server.stop()
+    }
+
+    @Test(arguments: [SessionState.idle, .permission], [(false, false), (false, true), (true, false), (true, true)])
+    func restoredSnoozeWithNewWaitingTurnUsesIndependentPreferences(
+        phase: SessionState, preferences: (unsnooze: Bool, ordinary: Bool)
+    ) async throws {
+        let restore = configure(idle: preferences.ordinary, permission: preferences.ordinary,
+                                unsnooze: preferences.unsnooze)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
+        let start = TestFixtures.date("2026-09-04T12:00:00Z")
+        let key = AgentSessionIdentity(agent: "codex", agentSessionID: "pane")
+        let store = SessionDispositionStore()
+        store.setDisposition(.init(isHidden: false, snooze: .init(
+            until: start + 60, setAt: start - 20, wasAwaitingUser: false,
+            turnsByBinding: ["pane": 4], observedAtByBinding: ["pane": start - 30]
+        )), for: key)
+        let fixture = SnoozeSchedulingFixture(store: store)
+        defer { fixture.manager.stopSnoozeScheduling() }
+        let event = phase == .idle ? "Stop" : "PermissionRequest"
+        let status = try fixture.status("pane", phase: phase, event: event, turns: 5)
+        await fixture.server.handleStatus(status)
+        #expect(try fixture.row("pane").state == phase)
+        #expect(store.disposition(for: key) == .empty)
+        #expect(fixture.clock.activeDelays.isEmpty)
+        let expected = preferences.unsnooze ? ["Session Unsnoozed"] : []
+        #expect(fixture.deliveredTitles == expected)
+        #expect(fixture.deliveredRows == expected.map { _ in "pane" })
+
+        await fixture.server.handleStatus(status)
+        fixture.clock.fire(0)
+        #expect(fixture.deliveredTitles == expected)
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "UserPromptSubmit",
+                                                             turns: 6))
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("pane", phase: phase, event: event, turns: 6))
+        #expect(try fixture.row("pane").state == phase)
+        let ordinaryTitle = phase == .idle ? "Session Idle" : "Permission Required"
+        #expect(fixture.deliveredTitles == expected + (preferences.ordinary ? [ordinaryTitle] : []))
+        await fixture.server.stop()
+    }
+
+    @Test func liveNewWorkClearsQuietlyBeforeSnoozeStartupFinishes() async throws {
+        let restore = configure()
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.clearSnoozeOnBusy)
+        let start = TestFixtures.date("2026-09-04T12:00:00Z")
+        let key = AgentSessionIdentity(agent: "codex", agentSessionID: "pane")
+        let store = SessionDispositionStore()
+        store.setDisposition(.init(isHidden: false, snooze: .init(
+            until: start + 60, setAt: start - 20, wasAwaitingUser: true
+        )), for: key)
+        let fixture = SnoozeSchedulingFixture(store: store, ready: false)
+        defer { fixture.manager.stopSnoozeScheduling() }
+
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "UserPromptSubmit"))
+        #expect(try fixture.row("pane").state == .working)
+        #expect(store.disposition(for: key) == .empty)
+        #expect(fixture.clock.activeDelays.isEmpty)
+        #expect(fixture.deliveredTitles.isEmpty)
+
+        fixture.manager.finishSnoozeStartup()
+        try fixture.snooze("pane", until: 60)
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("pane", phase: .working, event: "UserPromptSubmit"))
+        #expect(try fixture.row("pane").state == .working)
+        #expect(store.disposition(for: key) == .empty)
+        #expect(fixture.deliveredRows == ["pane"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
+        #expect(fixture.clock.activeDelays.isEmpty)
+        await fixture.server.stop()
     }
 
     @Test func overdueTransientMigrationCanNotifyAWaitingDuplicate() throws {
@@ -753,7 +925,7 @@ struct SnoozeSchedulingTests {
         clock.now = start + 100
         try clock.firePending()
         #expect(fixture.deliveredRows == ["future"])
-        #expect(fixture.deliveredTitles == ["Session Idle"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
         #expect(restarts.requests.map(\.sourceID) == ["future"])
         await fixture.server.stop()
     }
@@ -780,9 +952,12 @@ struct SnoozeSchedulingTests {
         await fixture.server.stop()
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func expiryNotifiesOneEligibleRowPerConversationUsingEnabledKind(idle: Bool, permission: Bool) throws {
-        let restore = configure(idle: idle, permission: permission, playSound: idle)
+    @Test(arguments: [false, true], [(false, false), (false, true), (true, false), (true, true)])
+    func expiryNotifiesOneVisibleRowPerConversationUsingUnsnoozePreference(
+        unsnooze: Bool, preferences: (ordinaryNotifications: Bool, playSound: Bool)
+    ) throws {
+        let restore = configure(idle: preferences.ordinaryNotifications, permission: preferences.ordinaryNotifications,
+                                unsnooze: unsnooze, playSound: preferences.playSound)
         defer { restore() }
         let fixture = SnoozeSchedulingFixture()
         let clock = fixture.clock
@@ -804,13 +979,13 @@ struct SnoozeSchedulingTests {
         clock.now = clock.start + 60
         try clock.firePending()
 
-        let duplicateRow = idle ? ["duplicate-idle"] : permission ? ["duplicate-permission"] : []
-        let expected = duplicateRow + (idle ? ["other-idle"] : []) + (permission ? ["other-permission"] : [])
+        let expected = unsnooze ? ["duplicate-idle", "other-idle", "other-permission", "busy"] : []
         #expect(fixture.deliveredRows == expected.map(Optional.some))
         #expect(fixture.delivery.requests.map(\.content.body) == expected)
-        #expect(fixture.deliveredTitles == expected
-            .map { $0.hasSuffix("idle") ? "Session Idle" : "Permission Required" })
-        #expect(fixture.delivery.requests.map { $0.content.sound != nil } == expected.map { _ in idle })
+        #expect(fixture.deliveredTitles == expected.map { _ in "Session Unsnoozed" })
+        #expect(fixture.delivery.requests.map { $0.content.sound != nil } == expected.map { _ in
+            preferences.playSound
+        })
         #expect(try fixture.row("duplicate-working").state == .working)
         #expect(try fixture.row("busy").state == .compacting)
         #expect(try fixture.row("hidden").state == .idle)
@@ -819,6 +994,44 @@ struct SnoozeSchedulingTests {
         #expect(clock.activeDelays.isEmpty)
         for completion in fixture.delivery.completions { completion(true) }
         #expect(fixture.manager.lastNotifiedSessionID == expected.last)
+    }
+
+    @Test func registeredUnsnoozeDefaultDeliversAndPreservesExplicitOff() throws {
+        let defaults = UserDefaults.standard
+        let domain = UserDefaults.registrationDomain
+        let previousRegistration = defaults.volatileDomain(forName: domain)
+        var registration = previousRegistration
+        registration.removeValue(forKey: AppStorageKeys.notifyOnUnsnooze)
+        defaults.removeVolatileDomain(forName: domain)
+        defaults.setVolatileDomain(registration, forName: domain)
+        let restore = configure(idle: false, permission: false, unsnooze: nil)
+        defer {
+            defaults.removeVolatileDomain(forName: domain)
+            defaults.setVolatileDomain(previousRegistration, forName: domain)
+            restore()
+        }
+        #expect(defaults.object(forKey: AppStorageKeys.notifyOnUnsnooze) == nil)
+        let appDefaults = TestDefaults.fresh("appDefaults")
+        JugglerApp.registerDefaults(in: appDefaults)
+
+        let fixture = SnoozeSchedulingFixture()
+        defer { fixture.manager.stopSnoozeScheduling() }
+        fixture.receive("default-on")
+        try fixture.snooze("default-on", until: 60)
+        fixture.clock.now += 60
+        try fixture.clock.firePending()
+        #expect(fixture.deliveredRows == ["default-on"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
+
+        defaults.set(false, forKey: AppStorageKeys.notifyOnUnsnooze)
+        JugglerApp.registerDefaults(in: appDefaults)
+        fixture.receive("explicit-off")
+        try fixture.snooze("explicit-off", until: 120)
+        fixture.clock.now += 60
+        try fixture.clock.firePending()
+        #expect(try fixture.row("explicit-off").disposition == .empty)
+        #expect(fixture.deliveredRows == ["default-on"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
     }
 
     @Test func permissionFirstSelectsThePermissionExpiryRepresentative() throws {
@@ -834,11 +1047,12 @@ struct SnoozeSchedulingTests {
         try fixture.clock.firePending()
         #expect(fixture.manager.cyclableSessions.map(\.id) == ["permission", "idle"])
         #expect(fixture.deliveredRows == ["permission"])
-        #expect(fixture.deliveredTitles == ["Permission Required"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
     }
 
     @Test func simultaneousExpiryRestartsExactlyOnceAtTheFinalQueueHead() async throws {
-        let restore = configure(idle: false, permission: false, autoRestart: true, mode: .prio, permissionFirst: true)
+        let restore = configure(idle: false, permission: false, unsnooze: false, autoRestart: true,
+                                mode: .prio, permissionFirst: true)
         defer { restore() }
         let fixture = SnoozeSchedulingFixture()
         let manager = fixture.manager
@@ -923,7 +1137,7 @@ struct SnoozeSchedulingTests {
         await fixture.server.handleStatus(status)
         let representative = phase == .working ? "peer" : "incoming"
         #expect(fixture.deliveredRows == [representative, "other"])
-        #expect(fixture.deliveredTitles == [phase == .idle ? "Session Idle" : "Permission Required", "Session Idle"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed", "Session Unsnoozed"])
         #expect(restarts.requests.map(\.sourceID) == [representative])
         #expect(try fixture.row("incoming").state == phase)
         #expect(try fixture.row("peer").state == .permission)
@@ -959,7 +1173,7 @@ struct SnoozeSchedulingTests {
     }
 
     @Test func overdueLegacyHookSinkOwnsExpiryAndKeepsPreferenceBypass() async throws {
-        let restore = configure(idle: false, permission: false, autoRestart: true)
+        let restore = configure(idle: false, permission: false, unsnooze: false, autoRestart: true)
         defer { restore() }
         let fixture = SnoozeSchedulingFixture()
         defer { fixture.manager.stopSnoozeScheduling() }
@@ -981,11 +1195,11 @@ struct SnoozeSchedulingTests {
         fixture.clock.now += 60
         await post("Stop")
         #expect(try fixture.row("pane").state == .idle)
-        #expect(notices.withLock { $0 } == ["Session Idle"])
+        #expect(notices.withLock { $0 } == ["Session Unsnoozed"])
         #expect(restarts.requests.map(\.sourceID) == ["pane"])
         fixture.clock.fire(0)
         await post("Stop")
-        #expect(notices.withLock { $0 } == ["Session Idle"])
+        #expect(notices.withLock { $0 } == ["Session Unsnoozed"])
         #expect(restarts.requests.map(\.sourceID) == ["pane"])
         #expect(fixture.delivery.requests.isEmpty)
         await server.stop()
@@ -1067,27 +1281,45 @@ struct SnoozeSchedulingTests {
         await fixture.server.stop()
     }
 
-    @Test(arguments: [false, true])
-    func duplicateFirstWaitingObservationCoalescesExpiry(timerFirst: Bool) async throws {
-        let restore = configure()
+    @Test(arguments: [false, true], [false, true])
+    func duplicateFirstWaitingObservationCoalescesExpiry(timerFirst: Bool, unsnooze: Bool) async throws {
+        let restore = configure(unsnooze: unsnooze)
         defer { restore() }
         let fixture = SnoozeSchedulingFixture()
         defer { fixture.manager.stopSnoozeScheduling() }
-        try await fixture.server.hydrate([fixture.status("original", conversation: "shared")])
+        try await fixture.server.hydrate([
+            fixture.status("original", conversation: "shared"),
+            fixture.status("permission-peer", conversation: "shared", phase: .permission, event: "PermissionRequest")
+        ])
         try fixture.snooze("original", until: 60)
         fixture.clock.now += 60
         if timerFirst { try fixture.clock.firePending() }
         try await fixture.server.handleStatus(fixture.status("duplicate", conversation: "shared"))
         fixture.clock.fire(0)
-        #expect(fixture.deliveredRows == ["original"])
+        let expectedRows: [String?] = unsnooze ? ["original"] : []
+        let expectedTitles = unsnooze ? ["Session Unsnoozed"] : []
+        #expect(fixture.deliveredRows == expectedRows)
         #expect(try fixture.row("duplicate").state == .idle)
+        try await fixture.server.handleStatus(fixture.status("permission-duplicate", conversation: "shared",
+                                                             phase: .permission, event: "PermissionRequest"))
+        #expect(try fixture.row("permission-duplicate").state == .permission)
+        #expect(fixture.deliveredRows == expectedRows)
+        #expect(fixture.deliveredTitles == expectedTitles)
+
         fixture.clock.now += 1
         try await fixture.server.handleStatus(
             fixture.status("duplicate", conversation: "shared", phase: .working, event: "UserPromptSubmit")
         )
         fixture.clock.now += 1
         try await fixture.server.handleStatus(fixture.status("duplicate", conversation: "shared"))
-        #expect(fixture.deliveredRows == ["original", "duplicate"])
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("permission-duplicate", conversation: "shared",
+                                                             phase: .working, event: "UserPromptSubmit"))
+        fixture.clock.now += 1
+        try await fixture.server.handleStatus(fixture.status("permission-duplicate", conversation: "shared",
+                                                             phase: .permission, event: "PermissionRequest"))
+        #expect(fixture.deliveredRows == expectedRows + ["duplicate", "permission-duplicate"])
+        #expect(fixture.deliveredTitles == expectedTitles + ["Session Idle", "Permission Required"])
         await fixture.server.stop()
     }
 
@@ -1277,6 +1509,6 @@ struct SnoozeSchedulingTests {
         fixture.delivery.completions[0](true)
         #expect(fixture.manager.session(for: target) == nil)
         #expect(fixture.manager.lastNotificationTarget == nil)
-        #expect(fixture.deliveredTitles == ["Session Idle"])
+        #expect(fixture.deliveredTitles == ["Session Unsnoozed"])
     }
 }

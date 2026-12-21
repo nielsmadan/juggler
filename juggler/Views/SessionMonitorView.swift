@@ -118,9 +118,10 @@ struct SessionMonitorView: View {
 
     var body: some View {
         mainContent
-            .background(WindowAccessor { window in
+            .squareWindowScrollbars()
+            .background(WindowAccessor { window, isKey in
                 controller.ownWindow = window
-                isMonitorWindowKey = window?.isKeyWindow == true
+                isMonitorWindowKey = isKey
             })
             .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext,
                                       isActive: isMonitorWindowKey && controller.acceptsShortcuts) { action, _ in
@@ -215,16 +216,6 @@ struct SessionMonitorView: View {
             .onChange(of: sessionManager.monitorReveal) { _, reveal in
                 revealFocusedRow(reveal)
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-                if let window = notification.object as? NSWindow, WindowManager.shared.isMainWindow(window) {
-                    isMonitorWindowKey = true
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
-                if let window = notification.object as? NSWindow, WindowManager.shared.isMainWindow(window) {
-                    isMonitorWindowKey = false
-                }
-            }
     }
 
     private var acceptsShortcuts: Bool {
@@ -276,6 +267,7 @@ struct SessionMonitorView: View {
     private var sessionList: some View {
         ScrollViewReader { proxy in
             sessionListContent
+
                 .onChange(of: isMonitorWindowKey) { _, isKey in
                     if isKey { revealSelection() }
                 }

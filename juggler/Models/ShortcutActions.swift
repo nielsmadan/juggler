@@ -2,9 +2,8 @@
 //  ShortcutActions.swift
 //  Juggler
 //
-//  Declares the app's keyboard-shortcut actions for ShortcutKit. Each enum's
-//  raw value is the stable persistence id (never rename a case — migrate
-//  instead). Changing a default shortcut rebinds actions without a stored override.
+//  Action raw values identify saved bindings. Migrate any changed ID with ShortcutMigration.
+//  Default changes affect actions without stored overrides.
 //
 
 import Foundation
@@ -131,6 +130,28 @@ enum SessionMonitorAction: String, ShortcutAction {
             .init("Show Hidden", Shortcut("cmd+e"), allowsKeyRepeat: false)
         case .toggleSelectedPrioritized:
             .init("Prio", Shortcut("y"), allowsKeyRepeat: false)
+        }
+    }
+}
+
+nonisolated enum SnoozeEditorAction: String, ShortcutAction {
+    case minute
+    case hour
+    case day
+
+    var durationInput: String {
+        switch self {
+        case .minute: "1m"
+        case .hour: "1h"
+        case .day: "1d"
+        }
+    }
+
+    var definition: ShortcutActionDefinition {
+        switch self {
+        case .minute: .init("1 minute", Shortcut("ctrl+m"), allowsKeyRepeat: false)
+        case .hour: .init("1 hour", Shortcut("ctrl+h"), allowsKeyRepeat: false)
+        case .day: .init("1 day", Shortcut("ctrl+d"), allowsKeyRepeat: false)
         }
     }
 }

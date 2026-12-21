@@ -1,8 +1,3 @@
-//
-//  LogsSettingsView.swift
-//  Juggler
-//
-
 import SwiftUI
 
 struct LogsSettingsView: View {
@@ -58,6 +53,7 @@ struct LogsSettingsView: View {
                     LogEntryRow(entry: entry)
                         .id(entry.id)
                 }
+
                 .onChange(of: filteredEntries.count) { _, _ in
                     if autoScroll, let last = filteredEntries.last {
                         proxy.scrollTo(last.id, anchor: .bottom)

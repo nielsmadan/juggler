@@ -140,8 +140,9 @@ final class SessionMenuManager: NSObject, NSWindowDelegate {
             return disposition != .passThrough
         }
         anchorFrame = FrontmostWindow.frame() ?? NSScreen.main?.visibleFrame ?? .zero
-        let suggestionsHeight = max(72, min(156, (anchorScreen?.visibleFrame.height ?? 480) - 200))
-        let view = SessionMenuView(controller: controller, suggestionsHeight: suggestionsHeight) { [weak self] size in
+        let view = SessionMenuView(
+            controller: controller, availableHeight: anchorScreen?.visibleFrame.height
+        ) { [weak self] size in
             self?.layoutPanel(size: size)
         }
         let hosting = NSHostingController(rootView: view)

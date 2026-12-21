@@ -203,6 +203,9 @@ current deadline when one exists.
   immediately, or type over the text to reschedule. Use Up/Down to select a suggestion,
   Return or click to commit it, and Escape to cancel or return to the Session Menu.
   Each deadline suggestion previews its concrete local date, time and UTC offset.
+- In any snooze editor, the default `⌃M` snoozes for 1 minute, `⌃H` for 1 hour, and `⌃D` for
+  1 local calendar day. These shortcuts immediately set or replace the deadline, measured
+  from the time of the key press. The Quick Snooze legend follows the bindings in Settings > Shortcuts.
 - Invalid, past or zero-length deadlines cannot be saved (including a suggestion that expires
   before confirmation). Clear is an explicit choice; invalid input never clears a snooze.
 
@@ -238,12 +241,13 @@ are rejected. An ambiguous repeated clock time selects the earlier future occurr
 - Setting or rescheduling from the focused Session Menu honors **Go to next session on
   backburner** if the edited conversation is still focused. List and scripted snooze edits
   leave terminal focus unchanged.
-- At expiry Juggler restores the latest actual state and normal queue placement. Waiting,
-  visible, live conversations can notify once per conversation according to the idle/permission
-  settings. Auto-restart can select the first eligible returning row if the waiting queue was
-  empty, subject to normal focus checks. Busy, hidden and offline sessions do not alert.
-  Startup removes overdue snoozes quietly, including ones whose deadline passed while
-  Juggler was closed. Live expiry also reconciles after wake or a clock change.
+- At expiry Juggler restores the latest actual state and normal queue placement. Both live
+  expiry and automatic clearing on live new work can send a dedicated
+  [Session Unsnoozed notification](notification.md#session-unsnoozed), including for busy rows.
+  Auto-restart can select the first eligible returning row on expiry if the waiting queue was
+  empty, subject to normal focus checks. Startup removes overdue snoozes quietly, including
+  ones whose deadline passed while Juggler was closed. Live expiry also reconciles after
+  wake or a clock change.
 - Clearing snooze manually (including Reactivate Selected, `Shift+L`) quietly restores the
   actual state with no notification or automatic focus move. Backburner (`L` or `⇧⌘L`) converts
   timed shelving to indefinite shelving. Reactivate All (`H` or `⇧⌘H`) only clears manual

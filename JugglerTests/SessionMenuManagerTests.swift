@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 @testable import Juggler
 import ShortcutKit
+import SwiftUI
 import Testing
 
 @Suite("SessionMenuManager", .serialized)
@@ -347,6 +348,77 @@ struct SessionMenuManagerTests {
         #expect(sessionManager.sessions[0].disposition.snooze?.setAt == snoozeNow + 60)
     }
 
+    @Test func quickSnoozeReschedulesWhileClearIsSelected() throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
+        defer { restore() }
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.goToNextOnBackburner)
+        let sessionManager = focusedManager([session("focused", conversation: "first")], focused: "focused")
+        let target = sessionManager.sessions[0]
+        #expect(sessionManager.setSessionSnooze(for: target, until: snoozeNow + 1800, now: snoozeNow))
+        let controller = try openController(menu(sessionManager))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        let now = snoozeNow + 120
+
+        #expect(editor.draft.selected?.choice == .clear)
+        let choice = try #require(editor.draft.choiceForSubmission(now: now, quickDuration: .hour))
+        #expect(controller.saveSnooze(choice, for: editor, now: now) == .saved)
+        #expect(controller.isClosed)
+        #expect(sessionManager.sessions[0].snoozedUntil == now + 3600)
+    }
+
+    @Test func hostedQuickSnoozeUsesTheActiveEditorAndSubmissionTime() async throws {
+        var target = session("focused")
+        target.disposition.snooze = .init(until: snoozeNow + 1800, setAt: snoozeNow, wasAwaitingUser: true)
+        var now = snoozeNow
+        let presentation = SnoozeEditorPresentation(target: target, resetGeneration: 0, currentTime: { now })
+        let center = ShortcutCenter.shared
+        let context = center.snoozeEditorContext
+        var choices: [SnoozeChoice] = []
+        var submissionTimes: [Date] = []
+        let hosted = HostedSnoozeEditor(presentation: presentation) { choice, time in
+            choices.append(choice)
+            submissionTimes.append(time)
+            return .saved
+        }
+        defer { hosted.close() }
+
+        await hosted.settleLayout()
+        #expect(presentation.ownWindow === hosted.window)
+        #expect(presentation.draft.selected?.choice == .clear)
+        context.dispatch(.hour)
+        #expect(choices.isEmpty)
+
+        hosted.window.setKeyState(true)
+        await hosted.settleLayout()
+        #expect(center.registry.activationSnapshot.entries.contains { $0.contextID == context.id })
+        let field = try #require(hosted.textField())
+        let editor = try #require(field.currentEditor() as? SnoozeFieldEditor)
+        #expect(hosted.window.firstResponder === editor)
+        now += 120
+        context.dispatch(.hour)
+        let expected = [SnoozeChoice.until(now + 3600)]
+        #expect(choices == expected)
+        #expect(submissionTimes == [now])
+
+        hosted.window.setKeyState(false)
+        context.dispatch(.minute)
+        await hosted.settleLayout()
+        #expect(!center.registry.activationSnapshot.entries.contains { $0.contextID == context.id })
+        context.dispatch(.day)
+        #expect(choices == expected)
+
+        hosted.window.setKeyState(true)
+        await hosted.settleLayout()
+        #expect(center.registry.activationSnapshot.entries.contains { $0.contextID == context.id })
+        presentation.dismiss()
+        context.dispatch(.minute)
+        await hosted.settleLayout()
+        #expect(!center.registry.activationSnapshot.entries.contains { $0.contextID == context.id })
+        #expect(choices == expected)
+        #expect(hosted.window.isVisible == false)
+    }
+
     @Test func offlineSaveTargetsTheOriginalConversationWithoutJumpingFromItsReplacement() throws {
         let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
         defer { restore() }
@@ -559,6 +631,64 @@ struct SessionMenuManagerTests {
                                                 isRepeat: false, hasMarkedText: false) == nil)
     }
 
+    @Test func hostedSnoozeCompositionReservesKeyboardUntilCommitFocusLossOrDismissal() async throws {
+        let presentation = SnoozeEditorPresentation(target: session("focused"), resetGeneration: 0,
+                                                    currentTime: { snoozeNow })
+        var choices: [SnoozeChoice] = []
+        let hosted = HostedSnoozeEditor(presentation: presentation) { choice, _ in
+            choices.append(choice)
+            return .saved
+        }
+        defer { hosted.close() }
+        hosted.window.setKeyState(true)
+        await hosted.settleLayout()
+        let field = try #require(hosted.textField())
+        let editor = try #require(field.currentEditor() as? SnoozeFieldEditor)
+        #expect(editor.presentation === presentation)
+        #expect(hosted.window.firstResponder === editor)
+        let context = ShortcutCenter.shared.snoozeEditorContext
+        var interruptions = 0
+        let dispatcher = ShortcutEventDispatcher.shared
+        let listener = UUID()
+        dispatcher.register(id: listener, onInterruption: { interruptions += 1 }, handler: { _ in .ignored })
+        defer { dispatcher.unregister(id: listener) }
+
+        let insertion = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0), replacementRange: insertion)
+        #expect(editor.hasMarkedText())
+        #expect(interruptions == 1)
+        context.dispatch(.minute)
+        #expect(choices.isEmpty)
+        editor.setMarkedText("候補", selectedRange: NSRange(location: 2, length: 0), replacementRange: insertion)
+        #expect(interruptions == 1)
+        editor.unmarkText()
+        #expect(!editor.hasMarkedText())
+        #expect(interruptions == 2)
+
+        editor.setMarkedText("次", selectedRange: NSRange(location: 1, length: 0), replacementRange: insertion)
+        #expect(interruptions == 3)
+        #expect(hosted.window.makeFirstResponder(hosted.window))
+        #expect(hosted.window.firstResponder === hosted.window)
+        #expect(interruptions == 4)
+        context.dispatch(.minute)
+        #expect(choices == [.until(snoozeNow + 60)])
+
+        field.selectText(nil)
+        #expect(hosted.window.firstResponder === editor)
+        editor.setMarkedText("新", selectedRange: NSRange(location: 1, length: 0), replacementRange: insertion)
+        #expect(interruptions == 5)
+        editor.unmarkText()
+        #expect(interruptions == 6)
+        context.dispatch(.hour)
+        #expect(choices == [.until(snoozeNow + 60), .until(snoozeNow + 3600)])
+
+        editor.setMarkedText("終", selectedRange: NSRange(location: 1, length: 0), replacementRange: insertion)
+        #expect(interruptions == 7)
+        presentation.dismiss()
+        #expect(interruptions == 8)
+        #expect(hosted.window.isVisible == false)
+    }
+
     @Test func pressingTheShortcutAgainClosesTheMenu() throws {
         let sessionManager = focusedManager([session("focused")], focused: "focused")
         var presented = 0
@@ -707,5 +837,73 @@ struct SessionMenuManagerTests {
             Shortcut("t").displayString
         ])
         withExtendedLifetime(registry) {}
+    }
+}
+
+@MainActor
+private final class SnoozeEditorTestWindow: NSWindow {
+    private var testKeyState = false
+
+    override var isKeyWindow: Bool { testKeyState }
+
+    func setKeyState(_ isKey: Bool) {
+        guard testKeyState != isKey else { return }
+        testKeyState = isKey
+        NotificationCenter.default.post(
+            name: isKey ? NSWindow.didBecomeKeyNotification : NSWindow.didResignKeyNotification,
+            object: self
+        )
+    }
+}
+
+@MainActor
+private final class HostedSnoozeEditor {
+    let window: SnoozeEditorTestWindow
+    private let presentation: SnoozeEditorPresentation
+    private let hosting: NSHostingView<AnyView>
+
+    init(presentation: SnoozeEditorPresentation, onSave: @escaping (SnoozeChoice, Date) -> SnoozeSaveResult) {
+        _ = NSApplication.shared
+        self.presentation = presentation
+        window = SnoozeEditorTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 480), styleMask: [.titled],
+            backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        hosting = NSHostingView(rootView: AnyView(
+            SnoozeEditorView(presentation: presentation, currentDeadline: presentation.target.snoozedUntil,
+                             onSave: onSave, onCancel: {})
+        ))
+        window.contentView = hosting
+    }
+
+    func settleLayout() async {
+        for _ in 0 ..< 4 {
+            hosting.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+
+    func textField() -> NSTextField? {
+        var views: [NSView] = [hosting]
+        while let view = views.popLast() {
+            if let field = view as? NSTextField, field.placeholderString == "Date or duration, e.g. 2 hours" {
+                return field
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    func close() {
+        presentation.dismiss()
+        window.setKeyState(false)
+        window.makeFirstResponder(window)
+        hosting.rootView = AnyView(EmptyView())
+        hosting.layoutSubtreeIfNeeded()
+        window.contentView = nil
+        window.close()
     }
 }

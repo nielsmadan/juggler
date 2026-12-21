@@ -23,15 +23,24 @@ struct SessionMenuInfoLine: Identifiable {
 
 struct SessionMenuView: View {
     let controller: SessionMenuController
-    var suggestionsHeight: CGFloat = 156
+    var availableHeight: CGFloat?
     let onSizeChange: (CGSize) -> Void
     @AppStorage(AppStorageKeys.monitorReplaceHomeWithTilde) private var monitorReplaceHomeWithTilde = false
     @State private var draft = ""
     @FocusState private var draftIsFocused: Bool
 
+    private static let panelPadding: CGFloat = 16
+
     var body: some View {
         let session = controller.session
-        VStack(alignment: .leading, spacing: 12) {
+        let layout = if controller.mode == .snooze {
+            AnyLayout(HeightLimitedStack(
+                spacing: 12, maximumHeight: availableHeight.map { max(0, $0 - 2 * Self.panelPadding) }
+            ))
+        } else {
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        }
+        layout {
             header(session)
             if let session, controller.mode != .snooze {
                 TimelineView(.periodic(from: .now, by: SessionSlotGridLayout.runTimeRefreshInterval)) { context in
@@ -47,15 +56,16 @@ struct SessionMenuView: View {
                 if let editor = controller.snoozeEditor {
                     SnoozeEditorView(
                         presentation: editor, currentDeadline: controller.snoozeDeadline,
-                        suggestionsHeight: suggestionsHeight,
                         onSave: { controller.saveSnooze($0, for: editor, now: $1) },
                         onCancel: { controller.apply(.back) }
                     )
                     .id(editor.id)
+                    .layoutValue(key: HeightLimitedStack.FlexibleSubview.self, value: true)
                 }
             }
         }
-        .padding(16)
+        .squareWindowScrollbars()
+        .padding(Self.panelPadding)
         .frame(width: 380, alignment: .leading)
         .background(Color.black)
         .overlay(Rectangle().strokeBorder(Color.white, lineWidth: 2))

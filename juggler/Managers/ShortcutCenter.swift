@@ -2,10 +2,7 @@
 //  ShortcutCenter.swift
 //  Juggler
 //
-//  Owns the single shared ShortcutKit registry: the global hotkey context and
-//  the local session-list and session-monitor contexts, plus the Carbon activator
-//  that registers the global bindings system-wide. The registry is the one object the settings UI,
-//  legends, and hint HUD observe.
+//  The settings UI, legends, and hint HUD share one ShortcutKit registry.
 //
 
 import ShortcutKit
@@ -17,9 +14,7 @@ import SwiftUI
 final class ShortcutCenter {
     static let shared = ShortcutCenter()
 
-    /// Global hotkeys. The handler runs system-wide (via Carbon) and routes to
-    /// `HotkeyManager`, which captures terminal-frontmost state synchronously
-    /// before any async hop.
+    /// Dispatch synchronously so cycle actions capture whether a terminal is frontmost at key-down.
     let globalContext = ShortcutContext<GlobalAction>(
         global: "global",
         displayName: "Global Shortcuts"
@@ -27,8 +22,6 @@ final class ShortcutCenter {
         HotkeyManager.shared.dispatch(action)
     }
 
-    /// Session-list shortcuts. Local: the dispatch handler is bound per-window
-    /// at activation by `keyWindowShortcutContext`.
     let sessionListContext = ShortcutContext<SessionListAction>(
         "sessionList",
         displayName: "Shortcuts"
@@ -39,26 +32,60 @@ final class ShortcutCenter {
         displayName: "Session Monitor"
     )
 
+    let snoozeEditorContext = ShortcutContext<SnoozeEditorAction>(
+        "snoozeEditor",
+        displayName: "Quick Snooze",
+        includeInSettings: false
+    )
+
     static func makeRegistry(
         contexts: [AnyShortcutContext], defaults: UserDefaults = .standard
     ) -> ShortcutRegistry {
+        let contextIDs = Set(contexts.map(\.id))
+        let exclusiveContexts: [Set<String>] = [["sessionList", "snoozeEditor"], ["sessionMonitor", "snoozeEditor"]]
         let registry = ShortcutRegistry(
             contexts: contexts,
+            mutuallyExclusiveContexts: exclusiveContexts.filter { $0.isSubset(of: contextIDs) },
             migrations: [
                 .renameAction(context: "global", from: "editNote", to: "sessionMenu"),
                 .custom { state in
-                    guard !defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut) else { return }
-                    preserveExistingSnoozeConflicts(in: &state)
+                    if !defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut) {
+                        preserveExistingSnoozeConflicts(in: &state)
+                    }
+                    if contextIDs.contains("snoozeEditor"),
+                       !defaults.bool(forKey: AppStorageKeys.migratedQuickSnoozeShortcuts) {
+                        preserveExistingQuickSnoozeConflicts(in: &state)
+                    }
                 }
             ],
             store: UserDefaultsStore(defaults: defaults)
         )
-        if defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut) {
+        let needsSnoozeMigration = !defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut)
+        let needsQuickMigration = contextIDs.contains("snoozeEditor")
+            && !defaults.bool(forKey: AppStorageKeys.migratedQuickSnoozeShortcuts)
+        if !needsSnoozeMigration, !needsQuickMigration {
             registry.flushPendingSave()
         } else if registry.reload() {
             defaults.set(true, forKey: AppStorageKeys.migratedSnoozeShortcut)
+            if needsQuickMigration { defaults.set(true, forKey: AppStorageKeys.migratedQuickSnoozeShortcuts) }
         }
         return registry
+    }
+
+    private static func preserveExistingQuickSnoozeConflicts(in state: inout RawState) {
+        let globalShortcuts = GlobalAction.allCases.flatMap { action in
+            state.overrides["global"]?[action.rawValue] ?? action.definition.defaultShortcuts
+        }
+        for action in SnoozeEditorAction.allCases {
+            if let overrides = state.overrides["snoozeEditor"]?[action.rawValue] {
+                let accepted = overrides.filter { SnoozeShortcutPolicy.editorIssue(for: $0) != .editorCommand }
+                if accepted != overrides { state.overrides["snoozeEditor", default: [:]][action.rawValue] = accepted }
+            } else if action.definition.defaultShortcuts.contains(where: {
+                SnoozeShortcutPolicy.isShadowed($0, by: globalShortcuts)
+            }) {
+                state.overrides["snoozeEditor", default: [:]][action.rawValue] = []
+            }
+        }
     }
 
     private static func preserveExistingSnoozeConflicts(in state: inout RawState) {
@@ -89,7 +116,9 @@ final class ShortcutCenter {
     private var didStart = false
 
     private init() {
-        let registry = Self.makeRegistry(contexts: [globalContext, sessionListContext, sessionMonitorContext])
+        let registry = Self.makeRegistry(contexts: [
+            globalContext, sessionListContext, sessionMonitorContext, snoozeEditorContext
+        ])
         self.registry = registry
         hintPresenter = ShortcutHintPresenter(registry: registry)
     }

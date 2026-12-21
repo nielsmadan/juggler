@@ -228,6 +228,9 @@ across restart. It does not set the conversation's durable Hide choice. See [hyd
 
 ### Scrolling
 
+Juggler's scrollbars use square-ended thumbs and tracks and follow the macOS scroll bar visibility
+preference throughout the app.
+
 Keyboard navigation reveals the selected row. Global cycle shortcuts, including Cycle Back undo, reveal the row
 after the terminal switch succeeds, even when the monitor isn't the active window. Focusing a tracked pane in
 iTerm2 or Kitty also reveals its row if listed. WezTerm doesn't report manual pane focus.

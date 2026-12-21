@@ -286,6 +286,8 @@ Command key equivalents so they never reach Juggler's main menu. It resolves its
 (`noteKey`), and saves notes to the conversation it opened for.
 The monitor legend merges both contexts into one "Shortcuts" group (`CombinedShortcutLegend`); Settings lists them
 separately. These bindings are independent of which row actions the Settings slots show.
+The snooze editor activates its own mutually exclusive `snoozeEditor` context while its window is key.
+Settings and the editor's `KeyBindingsLegendView` share those bindings through the registry.
 
 Capture whether a terminal is frontmost **synchronously** in `HotkeyManager.dispatch`, before any
 asynchronous work starts; the answer changes as soon as activation begins.
@@ -475,12 +477,28 @@ Expiry updates all due live and offline dispositions in a single batch, using on
 dirty-store flush and one deadline refresh. Final state and queue order determine attention.
 Eligible visible waiting rows rejoin the ordinary queue according to the current mode, priority
 and permission-first rules. If the waiting queue was empty, Auto Restart can request the resulting
-first eligible expired row, subject to normal focus and request-validity checks. At most one idle or
-permission notification is issued per conversation, choosing the first eligible duplicate in resulting
-queue order whose notification preference is enabled. Hidden, offline, busy and otherwise ineligible
-rows receive no expiry attention. Hook processing and expiry use the same MainActor update path and
-share notification policy so a due hook uses the accepted actual phase without a second reminder for
-the same transition.
+first eligible expired row, subject to normal focus and request-validity checks. Auto Restart is
+independent of the notification preference.
+
+Automatic unsnooze has its own notification kind, `SessionNotification.unsnoozed`, with the title
+"Session Unsnoozed" and default-on `notifyOnUnsnooze` preference. Live deadline expiry and verified
+new-work clears use this kind regardless of the resulting busy or waiting phase. At most one
+notification is issued per visible conversation (per row for provisional identities). Expiry prefers
+the first eligible waiting duplicate in resulting queue order, then considers busy rows. New-work
+clears consider the hook's row first, then affected peers. Automatic attention is gated until
+snooze startup completes. Hidden rows and offline deadline pruning are quiet. Hydrated or reconciled
+rows clear quietly, while other live rows due in the same expiry batch can receive expiry attention.
+
+`applyIncomingState` and `registerNewSession` share automatic-unsnooze cause classification and carry
+the result to `finishIncomingAttention`, which uses the same expiry path as the scheduler. New-work
+attention uses the affected row IDs captured before clearing their snoozes. The accepted
+actual phase controls queue placement and the notification target. An expired offline disposition
+discovered on arrival clears silently for the arriving row, while an existing live peer can still
+receive expiry attention. Automatic unsnooze replaces ordinary idle/permission notification for
+that transition. Waiting rows record a `SnoozeEndObservation` with the resulting phase and end time
+even when the notification preference is off. This coalesces a first-seen duplicate's matching
+waiting observation at or before that time. The notification shares the sound setting and
+generation-bound activation target with the other session notifications.
 
 Setting or replacing a snooze invalidates pending automatic and cycle-navigation work, including
 undo/retry contexts, and notification tokens for affected rows. Shared invalidatable navigation
@@ -496,14 +514,21 @@ captures the original row/conversation and reset generation, allowing edits to f
 and first identity assignment, and to update a known conversation even if its row has gone.
 After reset or loss of the original provisional target, submission fails safely. For the global
 session panel, a successful set can use Go to Next on Backburner only if the current focused row
-still belongs to the edited conversation. Clearing is quiet. The editor acquires window-scoped
-keyboard ownership while open to keep suggestion navigation and native text input separate from
-row shortcuts, and releases it on dismissal.
+still belongs to the edited conversation. Clearing is quiet. The editor activates only its own
+ShortcutKit context, using native field commands for suggestion navigation and editing. During
+marked-text composition it acquires window-scoped keyboard ownership, releasing it when composition
+ends, focus leaves the field, or the editor is dismissed.
+The Quick Snooze settings use the shared registry and ShortcutKit recorder with validation for
+text-focused shortcuts and fixed editor commands. Clearing a binding stores an empty override.
+The one-time Quick Snooze migration preserves existing global bindings, leaves overlapping new
+defaults unbound, and records completion only after a successful reload. Explicit valid overrides
+are retained. The live legend reports bindings that are unassigned or unavailable.
 
 The draft holds the selected concrete deadline until its text changes, and submission validates
 that date again against the manager's current time. Clear is a distinct option; invalid text
 cannot clear a snooze. Minute/hour durations are elapsed time, while day/week durations are
-local calendar offsets preserving clock time. Explicit ISO dates use the Gregorian calendar;
+local calendar offsets preserving clock time. Quick-duration shortcuts resolve from the current
+time at submission using the same parser. Explicit ISO dates use the Gregorian calendar;
 localized numeric dates use the supplied calendar and locale. Date-only inputs use 09:00,
 nonexistent local clock times are rejected, and a repeated fall-back time uses the earlier future
 occurrence with its UTC offset included in the resolved preview. Parser results must fit the

@@ -1,8 +1,8 @@
 import Foundation
 
-struct SnoozeReminder {
+struct SnoozeEndObservation {
     let state: SessionState
-    let deliveredAt: Date
+    let endedAt: Date
 }
 
 struct SessionDetails: Equatable, Sendable {
@@ -144,7 +144,7 @@ struct Session: Identifiable, Codable, Equatable {
     private(set) var provisionalScriptID: UUID?
     var notificationToken = UUID()
     var automationToken = UUID()
-    var snoozeReminder: SnoozeReminder?
+    var snoozeEndObservation: SnoozeEndObservation?
     var snoozeNavigationContext = SnoozeNavigationContext()
     var hookUpdateToken = UUID()
     var wasAwaitingUserBeforeBackburner: Bool { disposition.backburner?.wasAwaitingUser ?? false }
@@ -346,7 +346,7 @@ extension Session {
         agent = identity.agent
         agentSessionID = identity.agentSessionID
         scriptID = UUID()
-        snoozeReminder = nil
+        snoozeEndObservation = nil
         currentHookBinding = nil
         hasMovedHookTerminal = false
     }

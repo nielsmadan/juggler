@@ -1,9 +1,10 @@
 import Foundation
 import UserNotifications
 
-enum SessionStateNotification {
+enum SessionNotification {
     case idle
     case permission
+    case unsnoozed
 
     init?(state: SessionState) {
         switch state {
@@ -17,6 +18,7 @@ enum SessionStateNotification {
         switch self {
         case .idle: "Session Idle"
         case .permission: "Permission Required"
+        case .unsnoozed: "Session Unsnoozed"
         }
     }
 
@@ -24,21 +26,22 @@ enum SessionStateNotification {
         switch self {
         case .idle: UserDefaults.standard.bool(forKey: AppStorageKeys.notifyOnIdle)
         case .permission: UserDefaults.standard.bool(forKey: AppStorageKeys.notifyOnPermission)
+        case .unsnoozed: UserDefaults.standard.bool(forKey: AppStorageKeys.notifyOnUnsnooze)
         }
     }
 }
 
-struct SessionStateNotificationDelivery {
+struct SessionNotificationDelivery {
     typealias Sink = @MainActor @Sendable (String, SessionNotificationTarget) -> Void
 
     let notificationManager: NotificationManager?
     var sink: Sink?
 
-    func isEnabled(for notification: SessionStateNotification) -> Bool {
+    func isEnabled(for notification: SessionNotification) -> Bool {
         sink != nil || (notificationManager != nil && notification.isEnabled)
     }
 
-    func send(_ notification: SessionStateNotification, for session: Session, from sessionManager: SessionManager) {
+    func send(_ notification: SessionNotification, for session: Session, from sessionManager: SessionManager) {
         guard isEnabled(for: notification),
               let target = sessionManager.makeNotificationTarget(sessionID: session.id),
               target.token == session.notificationToken,
@@ -46,14 +49,14 @@ struct SessionStateNotificationDelivery {
         if let sink {
             sink(notification.title, target)
         } else {
-            notificationManager?.sendStateNotification(notification, target: target)
+            notificationManager?.sendSessionNotification(notification, target: target)
         }
     }
 }
 
 struct HookNotificationContext {
     let previousState: SessionState?
-    let delivery: SessionStateNotificationDelivery
+    let delivery: SessionNotificationDelivery
 }
 
 @MainActor
@@ -73,8 +76,6 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     private let sendRequest: RequestSender
     private let activator: SessionActivator
 
-    /// True while handling a notification click, so the app delegate can
-    /// activate the terminal once macOS finishes its notification activation.
     var isHandlingNotificationClick: Bool {
         pendingTerminalBundleID != nil
     }
@@ -141,7 +142,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func sendStateNotification(_ notification: SessionStateNotification, target: SessionNotificationTarget) {
+    func sendSessionNotification(_ notification: SessionNotification, target: SessionNotificationTarget) {
         guard notification.isEnabled, let session = sessionManager.session(for: target) else { return }
         sendNotification(title: notification.title, body: session.title(for: .stored()), target: target)
     }
@@ -197,8 +198,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: - UNUserNotificationCenterDelegate
 
-    // macOS force-foregrounds the posting app on banner click with no opt-out (FB13131879), so the flag
-    // set here lets windowDidBecomeKey hand focus back. See docs/tech/overview.md "Known Platform Limitations".
+    // macOS foregrounds the posting app on banner click with no opt-out (FB13131879), so WindowManager
+    // uses the click handoff to return terminal focus after activation settles (docs/tech/overview.md).
 
     nonisolated func userNotificationCenter(
         _: UNUserNotificationCenter,

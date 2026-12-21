@@ -224,8 +224,9 @@ busy-time stores.
 Scripted changes skip transition animations and automatic activation. They preserve terminal
 focus and reconcile the cycling position to its previous row when it is still eligible. Explicit
 timed snooze set/clear is quiet. Later live activity continues to drive the usual updates and can wake a backburnered conversation.
-Live timed expiry can produce ordinary idle/permission notifications and Auto Restart according
-to the resulting eligible queue and settings. See [Snooze handling](session-management.md#snooze-handling).
+Live timed expiry and verified new-work clears can produce the Session Unsnoozed notification.
+Expiry can also trigger Auto Restart for the resulting eligible queue, independently of notification
+settings. See [Snooze handling](session-management.md#snooze-handling).
 The scripting routes only change Juggler's tracking state.
 [Command implementation](../../juggler/Managers/SessionManager.swift)
 
@@ -246,6 +247,9 @@ control-bar toggles:
 Updating `mode` or `permissionFirst` to a new value cancels running section animations and
 reorders the queue synchronously while preserving cycling navigation. Updating only
 non-ordering toggles leaves the current order and any running animations intact.
+
+Notification preferences, including automatic unsnooze and the shared sound setting, are configured
+in Settings.
 
 ## Errors and retries
 

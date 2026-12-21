@@ -186,4 +186,29 @@ struct SnoozeDateParserTests {
         #expect(draft.selected?.choice == .until(now + 70))
         #expect(draft.choiceForSubmission(now: now + 80) == nil)
     }
+
+    @Test(arguments: [
+        (SnoozeEditorAction.minute, 60.0), (.hour, 3600), (.day, 23 * 3600)
+    ])
+    func quickDurationUsesSubmissionTimeAcrossSpringForward(duration: SnoozeEditorAction, seconds: TimeInterval) {
+        let submissionTime = TestFixtures.date("2026-03-07T17:00:00Z") + 0.25
+        var draft = SnoozeEditorDraft(isSnoozed: true, now: submissionTime - 300,
+                                      calendar: calendar("America/New_York"), locale: us)
+
+        #expect(draft.choiceForSubmission(now: submissionTime) == .clear)
+        #expect(draft.choiceForSubmission(now: submissionTime, quickDuration: duration)
+            == .until(submissionTime + seconds))
+
+        draft.updateText("invalid", now: submissionTime)
+        #expect(draft.choiceForSubmission(now: submissionTime) == nil)
+        #expect(draft.choiceForSubmission(now: submissionTime, quickDuration: duration)
+            == .until(submissionTime + seconds))
+    }
+
+    @Test func quickDayAtNonexistentLocalTimeCannotFallBackToClear() {
+        let now = TestFixtures.date("2026-03-07T07:30:00Z")
+        let draft = SnoozeEditorDraft(isSnoozed: true, now: now, calendar: calendar("America/New_York"), locale: us)
+        #expect(draft.choiceForSubmission(now: now, quickDuration: .day) == nil)
+        #expect(draft.choiceForSubmission(now: now) == .clear)
+    }
 }
