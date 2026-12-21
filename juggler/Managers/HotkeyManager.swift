@@ -106,11 +106,11 @@ final class HotkeyManager {
     }
 
     func handleCycleBackward(wasTerminalFrontmost: Bool) async {
-        if wasTerminalFrontmost, let origin = sessionManager.cycleBackToForwardOrigin(now: now()) {
+        if wasTerminalFrontmost, let step = sessionManager.cycleBackUndoStep(now: now()) {
             let outcome = await activator.activate(
-                session: origin,
+                session: step.origin,
                 trigger: .cycleHotkey,
-                policy: .explicit,
+                policy: .cycleUndo(source: step.source.snoozeNavigationContext),
                 presentation: .cycleUndo
             )
             switch outcome {
@@ -118,7 +118,9 @@ final class HotkeyManager {
             case let .failed(error):
                 logError(.hotkey, "Cycle back to origin failed: \(error)")
                 return
-            case .unavailable: break
+            case .unavailable:
+                if step.source.snoozeNavigationContext.isInvalidated
+                    || step.origin.snoozeNavigationContext.isInvalidated { return }
             }
         }
         await activateWithRetry(
@@ -236,7 +238,7 @@ final class HotkeyManager {
 
     func handleReactivateAll() async {
         logDebug(.hotkey, "Reactivate all triggered")
-        let hasLiveBackburnered = sessionManager.sessions.contains { $0.state == .backburner }
+        let hasLiveBackburnered = sessionManager.sessions.contains(where: \.isManuallyBackburnered)
         sessionManager.reactivateAllBackburnered(allowsAutomation: false)
         guard hasLiveBackburnered else {
             showBeacon("No Backburnered Sessions")

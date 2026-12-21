@@ -30,6 +30,7 @@ nonisolated enum AppStorageKeys {
     // Session list highlighting
     static let useCyclingColors = "useCyclingColors"
     static let showShortcutHelper = "showShortcutHelper"
+    static let migratedSnoozeShortcut = "migratedSnoozeShortcut"
 
     // Session Monitor rows
     static let monitorShowFolderPath = "monitorShowFolderPath"
@@ -67,6 +68,7 @@ nonisolated enum AppStorageKeys {
     static let paneHighlightColorBlue = "paneHighlightColorBlue"
 
     static let goToNextOnBackburner = "goToNextOnBackburner"
+    static let clearSnoozeOnBusy = "clearSnoozeOnBusy"
 
     static let autoAdvanceOnBusy = "autoAdvanceOnBusy"
     static let autoRestartOnIdle = "autoRestartOnIdle"

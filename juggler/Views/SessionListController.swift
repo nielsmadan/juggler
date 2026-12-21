@@ -36,6 +36,16 @@ final class SessionListController {
     private var selectedScriptID: UUID?
     var sessionToRename: Session?
     var sessionToEditNote: Session?
+    var sessionToSnooze: SnoozeEditorPresentation? {
+        didSet {
+            if oldValue !== sessionToSnooze { oldValue?.dismiss() }
+        }
+    }
+
+    var acceptsShortcuts: Bool {
+        sessionToRename == nil && sessionToEditNote == nil && sessionToSnooze == nil
+    }
+
     private struct RenderedRow {
         let id: String
         let scriptID: UUID
@@ -289,12 +299,41 @@ final class SessionListController {
         sessionToEditNote = session
     }
 
+    func snoozeSelected(sessionManager: SessionManager) {
+        guard let session = selectedSession(in: sessionManager.listedSessions) else { return }
+        editSnooze(for: session, sessionManager: sessionManager)
+    }
+
+    func editSnooze(for target: Session, sessionManager: SessionManager) {
+        guard acceptsShortcuts, let current = sessionManager.sessionForEditor(target) else { return }
+        sessionToSnooze = SnoozeEditorPresentation(
+            target: current,
+            resetGeneration: sessionManager.sessionResetGeneration,
+            currentTime: sessionManager.currentSnoozeTime
+        )
+    }
+
+    func cancelSnooze(_ editor: SnoozeEditorPresentation) {
+        if sessionToSnooze === editor { sessionToSnooze = nil }
+    }
+
+    func saveSnooze(
+        _ choice: SnoozeChoice, for editor: SnoozeEditorPresentation, now: Date, sessionManager: SessionManager
+    ) -> SnoozeSaveResult {
+        guard sessionToSnooze === editor else { return .unavailable }
+        let result = editor.save(choice, now: now, sessionManager: sessionManager)
+        if result != .invalidDate { cancelSnooze(editor) }
+        return result
+    }
+
     @discardableResult
     func performContextAction(
         _ action: SessionRowContextAction,
         on session: Session,
         sessionManager: SessionManager
-    ) -> SessionListAction {
+    ) -> SessionListAction? {
+        guard let session = sessionManager.sessionForEditor(session),
+              action.isAvailable(for: session) else { return nil }
         setSelection(to: session, syncColor: false, sessionManager: sessionManager)
         switch action {
         case .rename:
@@ -305,6 +344,8 @@ final class SessionListController {
             sessionManager.backburnerSession(terminalSessionID: session.id)
         case .reactivate:
             sessionManager.reactivateSession(terminalSessionID: session.id)
+        case .snooze:
+            editSnooze(for: session, sessionManager: sessionManager)
         }
         return action.shortcutAction
     }

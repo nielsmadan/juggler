@@ -145,6 +145,48 @@ struct ScriptingWorkflowTests {
         }
     }
 
+    @Test func snoozeSetReplaceAndClearThroughBothPatchRoutes() async throws {
+        let waiting = makeSession("waiting", state: .permission)
+        let busy = makeSession("busy", state: .working)
+        try await withServer(sessions: [waiting, busy], mode: .fair) { socket in
+            let deadline = ScriptTimestamp.format(Date() + 3600)
+            let set = try await Self.request(
+                socket, method: "PATCH", body: #"{"all":true,"snoozedUntil":"\#(deadline)"}"#
+            )
+            #expect(set.sessions.map(\.snoozedUntil) == [deadline, deadline])
+            #expect(set.sessions.first { $0.id == waiting.scriptID }?.state == "backburner")
+            #expect(set.sessions.first { $0.id == busy.scriptID }?.state == "working")
+            let replacement = ScriptTimestamp.format(Date() + 7200)
+            let changed = try await Self.request(
+                socket, method: "PATCH", route: waiting.scriptID.uuidString,
+                body: #"{"snoozedUntil":"\#(replacement)","note":"later"}"#
+            )
+            #expect(changed.sessions.first { $0.id == waiting.scriptID }?.snoozedUntil == replacement)
+            #expect(changed.sessions.first { $0.id == waiting.scriptID }?.note == "later")
+            #expect(changed.sessions.first { $0.id == busy.scriptID }?.snoozedUntil == deadline)
+            let metadata = try await Self.request(
+                socket, method: "PATCH", route: busy.scriptID.uuidString, body: #"{"customName":"building"}"#
+            )
+            #expect(metadata.sessions.first { $0.id == busy.scriptID }?.customName == "building")
+            #expect(metadata.sessions.first { $0.id == busy.scriptID }?.snoozedUntil == deadline)
+            #expect(metadata.sessions.first { $0.id == waiting.scriptID }?.snoozedUntil == replacement)
+            let invalid = try await ScriptingTestFixture.curl(
+                socket, route: waiting.scriptID.uuidString, method: "PATCH",
+                body: #"{"snoozedUntil":"2000-01-01T00:00:00Z","isHidden":true}"#
+            )
+            #expect(invalid.status == 400)
+            let afterInvalid = try await Self.request(socket)
+            #expect(afterInvalid.sessions.first { $0.id == waiting.scriptID }?.snoozedUntil == replacement)
+            #expect(afterInvalid.sessions.first { $0.id == waiting.scriptID }?.isHidden == false)
+            let cleared = try await Self.request(
+                socket, method: "PATCH", body: #"{"all":true,"snoozedUntil":null}"#
+            )
+            #expect(cleared.sessions.first { $0.id == waiting.scriptID }?.state == "permission")
+            #expect(cleared.sessions.first { $0.id == busy.scriptID }?.state == "working")
+            #expect(cleared.sessions.allSatisfy { $0.snoozedUntil == nil })
+        }
+    }
+
     private func withServer(
         sessions: [Session], mode: QueueOrderMode, run: (URL) async throws -> Void
     ) async throws {

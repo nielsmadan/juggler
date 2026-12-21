@@ -42,6 +42,7 @@ Each row shows:
 - **Display name**: Project folder name or custom name
 - **SSH badge**: an "SSH" tag for remote sessions (hover shows user@host)
 - **State label**: "idle", "working", "backburner", etc.
+- **Snooze deadline**: Clock and compact local date/time while snoozed, including during work
 - **Prio marker**: a thin orange bar on the leading edge for [prio sessions](main-window.md#prio-sessions), in Fair mode only
 
 The currently active / keyboard-selected row is shown with a highlight background rather than a separate marker.
@@ -84,17 +85,19 @@ Single click on a session row:
 When popover is focused:
 - `↑`/`↓` or `J`/`K`: Navigate session list
 - `Return`: Activate selected session
-- `L`: Backburner selected session
+- `L`: Backburner selected session (replace any snooze deadline)
 - `R`: Rename selected session
 - `M`: Edit note for selected session
-- `Shift+L`: Reactivate selected (if backburnered)
-- `H`: Reactivate all backburnered
+- `S`: Snooze or edit snooze for selected session
+- `Shift+L`: Reactivate selected (if backburnered or snoozed)
+- `H`: Reactivate all manually backburnered
 
 ### Context Menu (Right-Click)
 
 - **Rename**: Set custom display name
 - **Edit Note…**: Edit the session's note
-- **Backburner** / **Reactivate**: Toggle backburner state
+- **Snooze…** / **Edit snooze…**: Open the [snooze editor](cycle-sessions.md#snooze) for the clicked row
+- **Backburner** / **Reactivate**: Manually shelve/reactivate; snoozed rows offer both actions to convert to indefinite backburner or clear the deadline
 - **Remove**: Suppress a stale row and its hooklinesinker bindings, including after restart, until new activity.
   This is separate from durable conversation Hide; see [hydration](../tech/hooks.md#hydration-at-launch)
 
@@ -104,12 +107,12 @@ Notes are intentionally not shown in popover rows; use **Edit Note…** or `M` t
 
 Bottom section shows commonly used shortcuts:
 - Navigation shortcuts
-- Backburner shortcut
+- Backburner and Snooze shortcuts
 - Mode cycling shortcuts
 
 Can be hidden via Settings > Shortcuts > Show Shortcut Helper.
 
-Using Rename, Edit Note, Backburner, or Reactivate from a row's context menu shows its keyboard equivalent at the top
+Using Rename, Edit Note, Snooze, Backburner, or Reactivate from a row's context menu shows its keyboard equivalent at the top
 center of the popover.
 
 ## Empty State

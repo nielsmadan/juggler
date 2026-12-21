@@ -15,7 +15,7 @@ Outside includes the monitor, another app, and an untracked terminal pane.
 Selecting a monitor row is not terminal activation.
 
 In Fair and Prio modes, cycling forward from a working or compacting session
-starts at the head of the eligible queue. Hidden and backburnered sessions are
+starts at the head of the eligible queue. Hidden, backburnered and snoozed sessions are
 excluded. Queue position is meaningful state; the name of the previous command
 must not change cycling when the current state and focus are identical.
 
@@ -65,9 +65,47 @@ and the user is still inside a tracked terminal session. It is independent of
 auto-advance. If another eligible session already existed, there is no automatic
 activation. Manual unhide and unbackburner never trigger auto-reactivate.
 
-Hidden and backburnered sessions are never automatic targets. An automatic
+Hidden, backburnered and snoozed sessions are never automatic targets. An automatic
 activation that has been scheduled must be discarded if the user leaves tracked
 sessions before it completes.
+
+## Timed snooze
+
+Snooze is a conversation-level shelving choice with a future deadline. It replaces
+indefinite Backburner; applying Backburner explicitly replaces snooze. A waiting
+snoozed row appears in Backburner and a busy snoozed row retains its working or
+compacting state, with a deadline indicator in either case. Hide and priority remain
+independent. Snoozed sessions are excluded from cycling, cycle-back undo, automatic
+activation and ordinary state notifications, but can still be activated explicitly.
+
+The Session Menu, monitor and popover share a keyboard-first editor, accessible
+with the configurable Snooze action (default S). A fresh editor focuses empty text
+and shows presets. Editing an existing snooze selects the entire literal
+`Clear snooze` once; Return clears it, typing replaces it. Arrow keys select suggestions
+with concrete local date/time previews; Return or a click commits. Escape, Back or
+Cancel discard the draft. Only future valid choices can be saved. Native text editing
+and composition take precedence over list navigation while editing.
+
+Setting a snooze through the global Session Menu follows Go to Next on Backburner
+when the edited conversation is still focused. List actions preserve terminal focus.
+Manual clearing and Reactivate Selected restore the latest actual hook state,
+including busy phases, without automatic activation or reminder. Reactivate All
+clears indefinite Backburner only.
+
+The default Clear snooze when session starts working setting removes snooze on
+reliably observed new work. Repeated activity from the same busy turn does not
+clear it. With the setting off, real busy state and its deadline remain visible
+during work, returning to Backburner when the agent waits again.
+
+At expiry, restore the latest actual hook state and normal queue placement. Live
+expiry of a visible waiting conversation follows ordinary idle/permission notification
+preferences and may trigger Auto-restart if the eligible queue was empty. Hidden,
+busy and offline expirations are quiet. Future snoozes survive relaunch; already
+overdue snoozes are discarded silently during startup reconciliation.
+
+These snooze requirements have dedicated regression tests in the normal suite.
+Native editor focus, accessibility, layout and OS lifecycle are covered by the
+[manual verification procedure](../tests/session-row-layout/README.md#snooze-verification).
 
 ## Test boundaries
 

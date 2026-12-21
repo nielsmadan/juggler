@@ -65,11 +65,17 @@ struct SessionRowView: View {
                     .help(remoteHost)
             }
 
+            if let deadline = session.snoozedUntil {
+                SnoozeDeadlineLabel(deadline: deadline)
+            }
+
             Spacer()
 
             Text(session.state.displayText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -91,21 +97,9 @@ struct SessionRowView: View {
         .opacity(session.isHidden ? 0.55 : 1)
         .activatableSessionRow(isSelected: isKeyboardSelected, children: .combine) { activateSession() }
         .contextMenu {
-            Button("Rename...") {
-                performContextAction(.rename)
-            }
-
-            Button("Edit Note…") {
-                performContextAction(.editNote)
-            }
-
-            if session.state == .backburner {
-                Button("Reactivate") {
-                    performContextAction(.reactivate)
-                }
-            } else {
-                Button("Backburner") {
-                    performContextAction(.backburner)
+            ForEach(SessionRowContextAction.allCases.filter { $0.isAvailable(for: session) }, id: \.self) { action in
+                Button(action.label(for: session)) {
+                    performContextAction(action)
                 }
             }
 
@@ -128,7 +122,11 @@ struct SessionRowView: View {
     }
 
     private func performContextAction(_ action: SessionRowContextAction) {
-        let shortcutAction = controller.performContextAction(action, on: session, sessionManager: sessionManager)
+        guard let shortcutAction = controller.performContextAction(action, on: session, sessionManager: sessionManager)
+        else {
+            BeaconManager.shared.show(sessionName: "Session No Longer Available", force: true)
+            return
+        }
         ShortcutCenter.shared.sessionListContext.notifyHint(for: shortcutAction)
     }
 }

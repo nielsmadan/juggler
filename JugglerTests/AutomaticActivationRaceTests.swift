@@ -29,7 +29,7 @@ private actor AutomaticBridgeLookupGate {
 }
 
 @MainActor
-private final class AutomaticRequestRecorder {
+final class AutomaticRequestRecorder {
     var requests: [SessionAutomaticActivation] = []
 
     func observe(_ name: Notification.Name) -> NSObjectProtocol {
@@ -52,6 +52,7 @@ struct AutomaticActivationRaceTests {
         case anchor
         case anchorRoundTrip
         case hideRoundTrip
+        case snoozeRoundTrip
         case replacement
     }
 
@@ -61,6 +62,8 @@ struct AutomaticActivationRaceTests {
         case recreation
         case clearedFocus
         case hiddenRoundTrip
+        case sourceSnoozeRoundTrip
+        case targetSnoozeRoundTrip
         case newerAnchor
         case newerAnchorThenExpectedFocus
         case newerLifetime
@@ -69,14 +72,19 @@ struct AutomaticActivationRaceTests {
     @Test(arguments: CompletionInvalidation.allCases)
     private func completedBridgeCannotRestoreObsoleteFocus(invalidation: CompletionInvalidation) async throws {
         let restore = configureAutomation()
-        defer { restore() }
+        let restoreHighlight = preserveDefaults(AppStorageKeys.highlightOnHotkey)
+        defer { restore(); restoreHighlight() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
         let manager = TestFixtures.isolatedSessionManager()
         manager.testSetSessions([makeSession("source"), makeSession("target"), makeSession("other")])
         manager.updateFocusedSession(terminalSessionID: "source")
         let bridge = SessionActivatorMockBridge(behaviors: ["target": .suspends])
         let registry = TerminalBridgeRegistry()
         await registry.register(bridge, for: .iterm2)
-        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        var beacons: [String] = []
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { title, _, _, _ in
+            beacons.append(title)
+        })
         let hotkeys = HotkeyManager(sessionManager: manager, activator: activator, showBeacon: { _ in })
         let request = try emittedAdvance(manager)
         let automatic = Task { await hotkeys.handleAutomaticActivation(request) }
@@ -94,19 +102,29 @@ struct AutomaticActivationRaceTests {
         #expect(manager.focusedSessionID == focus)
         #expect(manager.lastActiveSessionID == anchor)
         #expect(manager.activationTarget == expectedActivationTarget)
+        if invalidation == .sourceSnoozeRoundTrip || invalidation == .targetSnoozeRoundTrip {
+            #expect(await bridge.recordedHighlightCalls().isEmpty)
+            #expect(beacons.isEmpty)
+        }
         manager.endActivation()
     }
 
     @Test func expectedTerminalFocusDuringTheBridgePreservesActivationOwnership() async throws {
         let restore = configureAutomation()
-        defer { restore() }
+        let restoreFeedback = preserveDefaults(AppStorageKeys.highlightOnHotkey, AppStorageKeys.sessionTitleMode)
+        defer { restore(); restoreFeedback() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
+        UserDefaults.standard.set(SessionTitleMode.folderName.rawValue, forKey: AppStorageKeys.sessionTitleMode)
         let manager = TestFixtures.isolatedSessionManager()
         manager.testSetSessions([makeSession("source"), makeSession("target"), makeSession("other")])
         manager.updateFocusedSession(terminalSessionID: "source")
         let bridge = SessionActivatorMockBridge(behaviors: ["target": .suspends])
         let registry = TerminalBridgeRegistry()
         await registry.register(bridge, for: .iterm2)
-        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        var beacons: [String] = []
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { title, _, _, _ in
+            beacons.append(title)
+        })
         let hotkeys = HotkeyManager(sessionManager: manager, activator: activator, showBeacon: { _ in })
         let request = try emittedAdvance(manager)
         let automatic = Task { await hotkeys.handleAutomaticActivation(request) }
@@ -118,6 +136,8 @@ struct AutomaticActivationRaceTests {
         await bridge.completeActivation("target")
         await automatic.value
         #expect(await bridge.recordedActivationCalls() == ["target"])
+        #expect(await bridge.recordedHighlightCalls() == ["target"])
+        #expect(beacons == ["target"])
         #expect(manager.focusedSessionID == "target")
         #expect(manager.lastActiveSessionID == nil)
         #expect(manager.activationTarget == nil)
@@ -212,7 +232,7 @@ struct AutomaticActivationRaceTests {
         #expect(manager.activationTarget == nil)
     }
 
-    @Test(arguments: ["hide", "replacement", "state"])
+    @Test(arguments: ["hide", "replacement", "state", "snooze"])
     func autoNextRejectsInvalidatedCandidateWithoutRetrying(invalidation: String) async throws {
         let restore = configureAutomation()
         defer { restore() }
@@ -237,9 +257,11 @@ struct AutomaticActivationRaceTests {
                 agentSessionID: "replacement", terminalSessionID: "target", projectPath: "/test",
                 state: .idle, event: "SessionStart"
             )
+        case "snooze":
+            snoozeRoundTrip(manager, sessionID: "target")
         default:
-            manager.updateSessionState(sessionID: "target", state: .working)
-            manager.updateSessionState(sessionID: "target", state: .idle)
+            manager.testUpdateSessionState(sessionID: "target", state: .working)
+            manager.testUpdateSessionState(sessionID: "target", state: .idle)
         }
         #expect(manager.isValidAutomaticActivation(request))
         #expect(manager.sessions.first { $0.id == "target" }?.isCycleEligible == true)
@@ -262,7 +284,7 @@ struct AutomaticActivationRaceTests {
         let recorder = AutomaticRequestRecorder()
         let observer = recorder.observe(.shouldAutoRestart)
         defer { NotificationCenter.default.removeObserver(observer) }
-        manager.updateSessionState(sessionID: "source", state: .idle)
+        manager.testUpdateSessionState(sessionID: "source", state: .idle)
         let request = try #require(recorder.requests.first)
         let gate = AutomaticBridgeLookupGate()
         let registry = TerminalBridgeRegistry(beforeLookup: { await gate.pauseOnce() })
@@ -316,7 +338,7 @@ struct AutomaticActivationRaceTests {
         let recorder = AutomaticRequestRecorder()
         let observer = recorder.observe(.shouldAutoAdvance)
         defer { NotificationCenter.default.removeObserver(observer) }
-        manager.updateSessionState(sessionID: "source", state: .working)
+        manager.testUpdateSessionState(sessionID: "source", state: .working)
         return try #require(recorder.requests.first)
     }
 
@@ -332,7 +354,7 @@ struct AutomaticActivationRaceTests {
                 terminalSessionID: "target", projectPath: "/test", state: .idle, event: "SessionStart"
             )
             manager.updateFocusedSession(terminalSessionID: "other")
-            manager.updateSessionState(sessionID: "other", state: .working)
+            manager.testUpdateSessionState(sessionID: "other", state: .working)
             #expect(manager.focusedSessionID == "other")
             #expect(manager.lastActiveSessionID == "other")
         case .clearedFocus:
@@ -340,9 +362,13 @@ struct AutomaticActivationRaceTests {
         case .hiddenRoundTrip:
             manager.setSessionHidden(sessionID: "target", isHidden: true)
             manager.setSessionHidden(sessionID: "target", isHidden: false)
+        case .sourceSnoozeRoundTrip:
+            snoozeRoundTrip(manager, sessionID: "source")
+        case .targetSnoozeRoundTrip:
+            snoozeRoundTrip(manager, sessionID: "target")
         case .newerAnchor, .newerAnchorThenExpectedFocus:
-            manager.updateSessionState(sessionID: "source", state: .idle)
-            manager.updateSessionState(sessionID: "source", state: .working)
+            manager.testUpdateSessionState(sessionID: "source", state: .idle)
+            manager.testUpdateSessionState(sessionID: "source", state: .working)
             #expect(manager.lastActiveSessionID == "source")
             if invalidation == .newerAnchorThenExpectedFocus {
                 manager.updateFocusedSession(terminalSessionID: "target")
@@ -351,7 +377,7 @@ struct AutomaticActivationRaceTests {
         case .newerLifetime:
             manager.beginActivation(targetSessionID: "other")
             manager.updateFocusedSession(terminalSessionID: "other")
-            manager.updateSessionState(sessionID: "other", state: .working)
+            manager.testUpdateSessionState(sessionID: "other", state: .working)
             #expect(manager.lastActiveSessionID == "other")
         }
     }
@@ -359,12 +385,12 @@ struct AutomaticActivationRaceTests {
     private func invalidate(_ invalidation: Invalidation, manager: SessionManager) {
         switch invalidation {
         case .idle:
-            manager.updateSessionState(sessionID: "source", state: .idle)
+            manager.testUpdateSessionState(sessionID: "source", state: .idle)
         case .backburner:
             manager.backburnerSession(terminalSessionID: "source")
         case .stateRoundTrip:
-            manager.updateSessionState(sessionID: "source", state: .idle)
-            manager.updateSessionState(sessionID: "source", state: .working)
+            manager.testUpdateSessionState(sessionID: "source", state: .idle)
+            manager.testUpdateSessionState(sessionID: "source", state: .working)
         case .focus:
             manager.updateFocusedSession(terminalSessionID: "other")
         case .focusRoundTrip:
@@ -378,12 +404,24 @@ struct AutomaticActivationRaceTests {
         case .hideRoundTrip:
             manager.setSessionHidden(sessionID: "source", isHidden: true)
             manager.setSessionHidden(sessionID: "source", isHidden: false)
+        case .snoozeRoundTrip:
+            snoozeRoundTrip(manager, sessionID: "source")
         case .replacement:
             manager.addOrUpdateSession(
                 agentSessionID: "replacement", terminalSessionID: "source", projectPath: "/test",
                 state: .working, event: "UserPromptSubmit"
             )
         }
+    }
+
+    private func snoozeRoundTrip(_ manager: SessionManager, sessionID: String) {
+        guard let session = manager.sessions.first(where: { $0.id == sessionID }) else {
+            Issue.record("Missing snooze target")
+            return
+        }
+        let now = Date()
+        #expect(manager.setSessionSnooze(for: session, until: now + 60, now: now))
+        #expect(manager.setSessionSnooze(for: session, until: nil, now: now))
     }
 
     private func configureAutomation() -> () -> Void {

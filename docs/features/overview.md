@@ -19,7 +19,7 @@ Juggler monitors Claude Code, OpenCode, Codex, Pi, and Antigravity sessions runn
 1. **Agent hooks** (Claude Code, OpenCode, Codex, Pi, Antigravity) notify Juggler when sessions change state
 2. **Menu bar popover** shows listed sessions with their current state
 3. **Global hotkeys** cycle through sessions needing attention (idle/permission)
-4. **Backburner queue** allows deprioritizing sessions you want to ignore temporarily
+4. **Backburner queue** allows deprioritizing sessions manually or [snoozing](cycle-sessions.md#snooze) until a chosen time
 5. **[Hide](main-window.md#hide-and-show-hidden)** keeps conversations tracked without listing (except while you are in one), cycling or notifications
 
 ## Session States
@@ -30,14 +30,15 @@ Juggler monitors Claude Code, OpenCode, Codex, Pi, and Antigravity sessions runn
 | `permission` | `figure.wave` | Yes | Waiting for user permission |
 | `working` | `figure.run` | No | The agent is actively working |
 | `compacting` | `arrow.3.trianglepath` | No | Context compaction in progress |
-| `backburner` | `moon.zzz` | No | Manually deprioritized by user |
+| `backburner` | `moon.zzz` | No | Manually deprioritized or snoozed while waiting |
 
-Non-hidden sessions in `idle` and `permission` states are included in the cycling queue. Hidden is independent
-of these states; revealing hidden rows does not make them cycle-eligible.
+Non-hidden, unsnoozed sessions in `idle` and `permission` states are included in the cycling queue. Hidden is independent
+of these states; revealing hidden rows does not make them cycle-eligible. Snoozed working and compacting
+sessions keep their actual state and show a deadline.
 
 ## Feature Documentation
 
-- [Cycle Sessions](cycle-sessions.md) - Session cycling, queue modes, backburner
+- [Cycle Sessions](cycle-sessions.md) - Session cycling, queue modes, manual backburner and [snooze](cycle-sessions.md#snooze)
 - [Scripted Queue Actions](cycle-sessions.md#scripted-queue-actions) - Read and organize the live queue from scripts
 - [Session Interaction Specification](session-interaction-rules.md) - Agreed test requirements; includes behavior still to implement
 - [Highlight Color](highlight-color.md) - Rules for the active-session highlight color

@@ -44,10 +44,12 @@ struct ShortcutActionsTests {
         #expect(SessionListAction.editNote.definition.defaultShortcuts == [Shortcut("m")])
     }
 
-    @Test func savedEditNoteBindingMigratesToTheSessionMenu() {
-        let store = MemoryShortcutStore(RawState(overrides: ["global": ["editNote": [Shortcut("cmd+shift+n")]]]))
+    @Test func savedEditNoteBindingMigratesToTheSessionMenu() throws {
+        let defaults = TestDefaults.fresh()
+        let store = UserDefaultsStore(defaults: defaults)
+        try store.save(RawState(overrides: ["global": ["editNote": [Shortcut("cmd+shift+n")]]]))
         let context = ShortcutContext<GlobalAction>("global")
-        let registry = ShortcutRegistry(contexts: [context], migrations: ShortcutCenter.migrations, store: store)
+        let registry = ShortcutCenter.makeRegistry(contexts: [context], defaults: defaults)
 
         #expect(context.shortcuts(for: .sessionMenu) == [Shortcut("cmd+shift+n")])
         withExtendedLifetime(registry) {}
@@ -75,8 +77,102 @@ struct ShortcutActionsTests {
             .rename,
             .editNote,
             .cycleModeForward,
-            .cycleModeBackward
+            .cycleModeBackward,
+            .snooze
         ])
+    }
+
+    @Test func snoozeUsesAnAppendedNonrepeatingLocalBinding() {
+        #expect(SessionListAction.allCases.last == .snooze)
+        #expect(SessionListAction.snooze.definition.defaultShortcuts == [Shortcut("s")])
+        #expect(!SessionListAction.snooze.definition.allowsKeyRepeat)
+        #expect(SessionRowAction.snooze.shortcut == .list(.snooze))
+        #expect(!SessionListAction.reactivateSelected.definition.allowsKeyRepeat)
+    }
+
+    @Test(arguments: [
+        ("sessionList", "rename", Shortcut("s")),
+        ("sessionList", "rename", Shortcut("s x")),
+        ("sessionMonitor", "toggleSelectedHidden", Shortcut("s"))
+    ])
+    func snoozeDefaultDoesNotShadowExistingCustomBindings(context: String, action: String, shortcut: Shortcut) throws {
+        let defaults = TestDefaults.fresh("\(context)-\(action)-\(shortcut.displayString)")
+        let store = UserDefaultsStore(defaults: defaults)
+        try store.save(RawState(overrides: [context: [action: [shortcut]]]))
+        let list = ShortcutContext<SessionListAction>("sessionList")
+        let monitor = ShortcutContext<SessionMonitorAction>("sessionMonitor")
+        let registry = ShortcutCenter.makeRegistry(contexts: [list, monitor], defaults: defaults)
+
+        #expect(try store.load().overrides[context]?[action] == [shortcut])
+        #expect(list.shortcuts(for: .snooze).isEmpty)
+        list.setShortcuts([Shortcut("n")], for: .snooze)
+        #expect(list.shortcuts(for: .snooze) == [Shortcut("n")])
+        #expect(registry.flushPendingSave())
+    }
+
+    @Test func snoozeMigrationKeepsAnExplicitSnoozeOverride() throws {
+        let defaults = TestDefaults.fresh()
+        let store = UserDefaultsStore(defaults: defaults)
+        try store.save(RawState(overrides: [
+            "sessionList": ["rename": [Shortcut("s")], "snooze": [Shortcut("n")]]
+        ]))
+        let list = ShortcutContext<SessionListAction>("sessionList")
+        let registry = ShortcutCenter.makeRegistry(contexts: [list], defaults: defaults)
+        #expect(list.shortcuts(for: .snooze) == [Shortcut("n")])
+        #expect(list.shortcuts(for: .rename) == [Shortcut("s")])
+        withExtendedLifetime(registry) {}
+    }
+
+    @Test func resettingSnoozeAfterUpgradeSurvivesRegistryReconstruction() throws {
+        let defaults = TestDefaults.fresh()
+        let store = UserDefaultsStore(defaults: defaults)
+        try store.save(RawState(overrides: ["sessionMonitor": ["toggleSelectedHidden": [Shortcut("s")]]]))
+        let list = ShortcutContext<SessionListAction>("sessionList")
+        let monitor = ShortcutContext<SessionMonitorAction>("sessionMonitor")
+        let registry = ShortcutCenter.makeRegistry(contexts: [list, monitor], defaults: defaults)
+        #expect(list.shortcuts(for: .snooze).isEmpty)
+        #expect(monitor.shortcuts(for: .toggleSelectedHidden) == [Shortcut("s")])
+        list.reset(.snooze)
+        #expect(list.shortcuts(for: .snooze) == [Shortcut("s")])
+        #expect(registry.flushPendingSave())
+
+        let restoredList = ShortcutContext<SessionListAction>("sessionList")
+        let restoredMonitor = ShortcutContext<SessionMonitorAction>("sessionMonitor")
+        let restored = ShortcutCenter.makeRegistry(contexts: [restoredList, restoredMonitor], defaults: defaults)
+        #expect(restoredList.shortcuts(for: .snooze) == [Shortcut("s")])
+        #expect(restoredMonitor.shortcuts(for: .toggleSelectedHidden) == [Shortcut("s")])
+        withExtendedLifetime(restored) {}
+    }
+
+    @Test func unreadableShortcutStoreRetriesMigrationAfterRecovery() throws {
+        let defaults = TestDefaults.fresh()
+        let store = UserDefaultsStore(defaults: defaults)
+        let corrupt = Data("invalid JSON".utf8)
+        defaults.set(corrupt, forKey: UserDefaultsStore.defaultKey)
+        let initialList = ShortcutContext<SessionListAction>("sessionList")
+        let initial = ShortcutCenter.makeRegistry(contexts: [initialList], defaults: defaults)
+        #expect(initialList.shortcuts(for: .snooze) == [Shortcut("s")])
+        #expect(defaults.data(forKey: UserDefaultsStore.defaultKey) == corrupt)
+        #expect(!defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut))
+        withExtendedLifetime(initial) {}
+
+        let legacy = Shortcut("s x")
+        try store.save(RawState(overrides: ["sessionList": ["rename": [legacy]]]))
+        let list = ShortcutContext<SessionListAction>("sessionList")
+        let recovered = ShortcutCenter.makeRegistry(contexts: [list], defaults: defaults)
+        #expect(list.shortcuts(for: .rename) == [legacy])
+        #expect(list.shortcuts(for: .snooze).isEmpty)
+        #expect(try store.load().overrides["sessionList"] == ["rename": [legacy], "snooze": []])
+        #expect(defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut))
+
+        list.reset(.snooze)
+        #expect(list.shortcuts(for: .snooze) == [Shortcut("s")])
+        #expect(recovered.flushPendingSave())
+        let restoredList = ShortcutContext<SessionListAction>("sessionList")
+        let restored = ShortcutCenter.makeRegistry(contexts: [restoredList], defaults: defaults)
+        #expect(restoredList.shortcuts(for: .rename) == [legacy])
+        #expect(restoredList.shortcuts(for: .snooze) == [Shortcut("s")])
+        withExtendedLifetime(restored) {}
     }
 
     @Test func queueModePicker_usesShortestCycleShortcut() {
@@ -111,7 +207,8 @@ struct ShortcutActionsTests {
             .rename,
             .editNote,
             .backburner,
-            .reactivateSelected
+            .reactivateSelected,
+            .snooze
         ])
     }
 

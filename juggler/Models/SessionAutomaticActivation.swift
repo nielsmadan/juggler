@@ -10,5 +10,6 @@ nonisolated struct SessionAutomaticActivation: Sendable {
     let sourceID: String
     let sourceIdentity: AgentSessionIdentity
     let sourceToken: UUID
+    let sourceSnoozeToken: UUID
     let contextToken: UUID
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 nonisolated struct SessionDispositionRecord: Codable, Equatable {
     let key: AgentSessionIdentity
@@ -40,8 +41,10 @@ nonisolated struct SessionDispositionEnvelope: Codable, Equatable {
     }
 }
 
+@Observable
 final class SessionDispositionStore {
     private(set) var dispositions: [AgentSessionIdentity: SessionDisposition] = [:]
+    @ObservationIgnored var snoozeDeadlinesDidChange: (() -> Void)?
     private let defaults: UserDefaults?
     private let reportError: (String) -> Void
     private let persistence = PersistenceBatch()
@@ -73,14 +76,19 @@ final class SessionDispositionStore {
     }
 
     func setDisposition(_ disposition: SessionDisposition, for key: AgentSessionIdentity) {
-        guard key.isPersistent, self.disposition(for: key) != disposition else { return }
+        guard key.isPersistent else { return }
+        let previous = dispositions[key] ?? .empty
+        guard previous != disposition else { return }
         dispositions[key] = disposition == .empty ? nil : disposition
         persistence.write(persist)
+        if previous.snooze?.until != disposition.snooze?.until { snoozeDeadlinesDidChange?() }
     }
 
     func clear() {
+        let hadSnoozes = dispositions.values.contains { $0.snooze != nil }
         dispositions = [:]
         persistence.write(persist)
+        if hadSnoozes { snoozeDeadlinesDidChange?() }
     }
 
     func clearBackburners() {
@@ -92,6 +100,26 @@ final class SessionDispositionStore {
         guard cleared != dispositions else { return }
         dispositions = cleared
         persistence.write(persist)
+    }
+
+    func clearSnoozes() {
+        clearSnoozes { _ in true }
+    }
+
+    func clearExpiredSnoozes(now: Date) {
+        clearSnoozes { $0.until <= now }
+    }
+
+    private func clearSnoozes(where shouldClear: (SnoozeDisposition) -> Bool) {
+        let cleared = dispositions.compactMapValues { disposition -> SessionDisposition? in
+            var disposition = disposition
+            if let snooze = disposition.snooze, shouldClear(snooze) { disposition.snooze = nil }
+            return disposition == .empty ? nil : disposition
+        }
+        guard cleared != dispositions else { return }
+        dispositions = cleared
+        persistence.write(persist)
+        snoozeDeadlinesDidChange?()
     }
 
     func withBatch(_ update: () -> Void) {

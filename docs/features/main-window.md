@@ -63,7 +63,7 @@ A single bar at the top combines the queue mode picker with five toggle buttons:
   sessions during normal queue updates. Static and Grouped disable this control. Scripts can set the order
   directly within each mode. [Scripted queue actions](cycle-sessions.md#scripted-queue-actions)
 - **Auto-advance** (`forward.fill`) - Go to the next session when the current one goes busy.
-- **Auto-restart** (`autostartstop`) - When all sessions are busy and one becomes idle, jump to it.
+- **Auto-restart** (`autostartstop`) - When the waiting queue was empty and a session becomes eligible, jump to it subject to focus checks, including on live snooze expiry.
 - **Beacon** (`light.panel`) - Show the session-name beacon when cycling.
 - **Show Hidden** (`eye.slash` when off, `eye` when on) - Reveal hidden rows in both the monitor and popover.
 
@@ -87,7 +87,7 @@ In Fair and Prio modes, sessions are grouped into three labelled sections - **Id
 
 ### Backburner Section
 
-- Sessions in `backburner` state
+- Sessions in `backburner` state, including snoozed waiting sessions
 
 ## Session Cards
 
@@ -99,13 +99,14 @@ Each session row shows:
 | **State icon + label** | Visual state indicator and its text label, centered in the area above the stats tabs |
 | **Display name** | Name per the Session Title setting (default: parent / folder name) or a custom name |
 | **Row actions** | Up to three compact, top-aligned buttons at the row's right edge, chosen in Settings (default rename, note, Hide/Unhide) |
+| **Snooze deadline** | Clock and compact local date/time while snoozed, including during work; full deadline on hover and for accessibility |
 | **Prio marker** | A thin orange bar on the row's leading edge for prio sessions, shown only in Fair mode |
 | **Row details** | Up to four small labelled values in a 2x2 grid under the name; see below |
 | **Note** | One tail-truncated line below the row details, shown only when a note exists |
 
 The note button uses an outlined text bubble when empty and a filled bubble when a note exists. It opens a single-line editor; press `Return` to save or `Escape` to cancel. Rows without a note reserve no empty space.
 
-Settings > General > Session Monitor has three action slots, each set to Rename, Note, Hide, Prio or None. None
+Settings > General > Session Monitor has three action slots, each set to Rename, Note, Hide, Prio, Snooze or None. None
 removes that button; with all three None the column disappears and the row gets its width back. Keyboard shortcuts
 work whatever the slots show. The stack sizes its buttons to the available height without making the row taller;
 the same section chooses the four row details and can shorten project paths under your home directory to `~/...`.
@@ -130,7 +131,7 @@ the revealed row's action is `eye` (Unhide). Hidden rows keep their normal secti
 activates it explicitly. Revealing it does not restore cycling, automatic activation, or notifications.
 
 Hide follows the conversation across duplicate rows and relaunches. It is independent of idle, working,
-permission, compacting and backburner state; updates and busy-time accounting continue. Show Hidden is shared
+permission, compacting and backburner state and snooze; updates and busy-time accounting continue. Show Hidden is shared
 with the popover for this launch and defaults off at the next launch. It is not a saved preference.
 
 When hiding removes the selection, selection moves to the next remaining row in rendered order, then the previous
@@ -164,7 +165,7 @@ When stats are enabled, each card shows up to two trapezoid tabs in its corner: 
 
 ## Stats Chart
 
-When enabled (Settings > General > Stats), the footer shows a bar chart of **busy time per day** (busy time summed across all sessions). Today is the rightmost bar and grows live; older days fall off the left edge. An overlay always reads **"X/Y busy, B backburnered, Z hidden"**, including when B or Z is zero, with a "busy time by day" caption. Y counts tracked rows that are neither hidden nor backburnered, X counts the working/compacting rows among them, B counts backburnered rows and Z counts hidden rows; duplicate conversation rows count individually. Show Hidden does not change these counts or the chart's busy time. Bars use per-day palette colors when "Use cycling colors" is on, otherwise the custom bar color; the chart has no stop/pause controls.
+When enabled (Settings > General > Stats), the footer shows a bar chart of **busy time per day** (busy time summed across all sessions). Today is the rightmost bar and grows live; older days fall off the left edge. An overlay always reads **"X/Y busy, B backburnered, Z hidden"**, including when B or Z is zero, with a "busy time by day" caption. Y counts tracked rows that are neither hidden nor backburnered, X counts the working/compacting rows among them, B counts rows in the backburner state (including snoozed waiting rows) and Z counts hidden rows. Snoozed working/compacting rows count towards X and Y unless hidden; duplicate conversation rows count individually. Show Hidden does not change these counts or the chart's busy time. Bars use per-day palette colors when "Use cycling colors" is on, otherwise the custom bar color; the chart has no stop/pause controls.
 
 ## Keyboard Shortcuts
 
@@ -175,14 +176,15 @@ When window is focused (defaults shown; all configurable in Settings > Shortcuts
 | `↑`/`↓` or `J`/`K` | Navigate sessions |
 | `Tab`/`Shift+Tab` | Cycle queue mode forward/backward |
 | `Return` | Activate selected session |
-| `L` | Backburner selected |
+| `L` | Backburner selected (replace any snooze deadline) |
 | `R` | Rename selected |
 | `M` | Edit note for selected |
+| `S` | Snooze or edit snooze for selected |
 | `E` | Hide/Unhide selected |
 | `⌘E` | Toggle Show Hidden |
 | `Y` | Toggle prio for selected (Fair mode) |
-| `Shift+L` | Reactivate selected |
-| `H` | Reactivate all |
+| `Shift+L` | Reactivate selected or clear snooze |
+| `H` | Reactivate all manually backburnered sessions |
 | `B` | Toggle beacon |
 | `P` | Toggle permission-first ordering |
 | `A` | Toggle auto-advance |
@@ -210,10 +212,17 @@ in the popover; the other Session List bindings are shared. The monitor's shortc
 - Click the trailing bubble button on a row, or use the Edit Note shortcut.
 - Notes persist when the same coding-agent conversation is resumed. A new conversation in the same terminal pane starts without the previous note.
 
+### Snooze
+
+- Press `S` on the selected row or use its configured Snooze clock button (filled when snoozed).
+  The editor opens for that conversation. Return commits the selected suggestion; reopening
+  selects **Clear snooze** so Return clears or typing reschedules.
+- See [Snooze](cycle-sessions.md#snooze) for date entry, clearing and expiry behavior.
+
 ### Context Menu
 
 Row context menus live in the popover (right-click a session row); the monitor window uses trailing action buttons
-and keyboard shortcuts for rename, notes and Hide/Unhide, plus keyboard shortcuts for backburner / reactivate.
+and keyboard shortcuts for rename, notes, Hide/Unhide, prio and snooze, plus keyboard shortcuts for backburner / reactivate.
 The popover's **Remove** is separate stale-binding suppression: it removes a row until new activity, including
 across restart. It does not set the conversation's durable Hide choice. See [hydration](../tech/hooks.md#hydration-at-launch).
 

@@ -3,6 +3,7 @@ import Foundation
 enum SessionActivationPolicy {
     case explicit
     case cycleEligible
+    case cycleUndo(source: SnoozeNavigationContext)
     case automatic(SessionAutomaticActivation)
     case notification(SessionNotificationTarget)
 
@@ -13,13 +14,30 @@ enum SessionActivationPolicy {
         case .explicit:
             return current
         case .cycleEligible:
-            return current.isCycleEligible ? current : nil
+            return current.isCycleEligible
+                && current.snoozeNavigationContext.id == requested.snoozeNavigationContext.id ? current : nil
+        case let .cycleUndo(source):
+            return !source.isInvalidated && current.isCycleUndoEligible
+                && current.snoozeNavigationContext.id == requested.snoozeNavigationContext.id ? current : nil
         case let .automatic(request):
             guard manager.isValidAutomaticActivation(request), current.isCycleEligible,
                   current.automationToken == requested.automationToken else { return nil }
             return current
         case let .notification(target):
             return manager.session(for: target)?.scriptID == current.scriptID ? current : nil
+        }
+    }
+
+    func permitsCompletion(of requested: Session, in manager: SessionManager) -> Bool {
+        if case .explicit = self { return true }
+        guard let current = manager.sessions.first(where: { $0.scriptID == requested.scriptID }),
+              !current.isSnoozed,
+              current.snoozeNavigationContext.id == requested.snoozeNavigationContext.id else { return false }
+        switch self {
+        case .explicit, .cycleEligible: return true
+        case let .cycleUndo(source): return !source.isInvalidated && current.isCycleUndoEligible
+        case let .automatic(request): return manager.isAutomaticSnoozeContextCurrent(request)
+        case let .notification(target): return manager.session(for: target)?.scriptID == current.scriptID
         }
     }
 }
@@ -99,7 +117,12 @@ final class SessionActivator {
         await waitForActivationTurn()
         defer { finishActivationTurn() }
 
-        let attempt = await performActivation(session: session, trigger: trigger, policy: policy)
+        let attempt = await performActivation(
+            session: session,
+            trigger: trigger,
+            policy: policy,
+            cycleSource: nil
+        )
         complete(attempt.outcome, trigger: trigger, presentation: presentation)
         return attempt.outcome
     }
@@ -118,10 +141,19 @@ final class SessionActivator {
             if let automaticRequest, !sessionManager.isValidAutomaticActivation(automaticRequest) {
                 return .unavailable
             }
+            let cycleSource = if automaticRequest == nil, trigger == .cycleHotkey {
+                sessionManager.sessions.first { $0.id == sessionManager.lastActiveSessionID }
+                    ?? sessionManager.resolvedFocusedSession
+            } else {
+                nil as Session?
+            }
             guard let session = nextSession(), attemptedIDs.insert(session.id).inserted else { break }
             let policy: SessionActivationPolicy = automaticRequest.map { .automatic($0) } ?? .cycleEligible
-            let attempt = await performActivation(session: session, trigger: trigger, policy: policy)
-            if automaticRequest != nil, attempt.invalidated { return .unavailable }
+            let attempt = await performActivation(
+                session: session, trigger: trigger, policy: policy, cycleSource: cycleSource
+            )
+            if attempt.invalidated,
+               automaticRequest != nil || !isCurrentCycleSource(cycleSource) { return .unavailable }
             switch attempt.outcome {
             case .activated, .failed:
                 complete(attempt.outcome, trigger: trigger, presentation: presentation)
@@ -159,9 +191,11 @@ final class SessionActivator {
     private func performActivation(
         session: Session,
         trigger: ActivationTrigger,
-        policy: SessionActivationPolicy
+        policy: SessionActivationPolicy,
+        cycleSource: Session?
     ) async -> (outcome: SessionActivationOutcome, invalidated: Bool) {
-        guard let session = policy.resolve(session, in: sessionManager), !Task.isCancelled else {
+        guard let session = policy.resolve(session, in: sessionManager), !Task.isCancelled,
+              isCurrentCycleSource(cycleSource) else {
             return (.unavailable, true)
         }
         var token: SessionManager.ActivationToken?
@@ -177,7 +211,7 @@ final class SessionActivator {
                 registry: registry,
                 revalidate: { requested in
                     guard !Task.isCancelled, let current = policy.resolve(requested, in: self.sessionManager),
-                          current.terminalType == requested.terminalType else {
+                          current.terminalType == requested.terminalType, self.isCurrentCycleSource(cycleSource) else {
                         throw SessionActivationError.invalidated
                     }
                     if case let .automatic(request) = policy {
@@ -187,7 +221,9 @@ final class SessionActivator {
                     return current
                 },
                 validateCurrentActivation: { current in
-                    guard let token, self.sessionManager.isCurrentActivation(token, for: current) else {
+                    guard let token, self.sessionManager.isCurrentActivation(token, for: current),
+                          policy.permitsCompletion(of: current, in: self.sessionManager),
+                          self.isCurrentCycleSource(cycleSource) else {
                         throw SessionActivationError.invalidated
                     }
                 }
@@ -203,6 +239,11 @@ final class SessionActivator {
         } catch {
             return (.failed(error), false)
         }
+    }
+
+    private func isCurrentCycleSource(_ source: Session?) -> Bool {
+        guard let source else { return true }
+        return !source.snoozeNavigationContext.isInvalidated
     }
 
     private func complete(

@@ -23,6 +23,7 @@ struct SessionMenuInfoLine: Identifiable {
 
 struct SessionMenuView: View {
     let controller: SessionMenuController
+    var suggestionsHeight: CGFloat = 156
     let onSizeChange: (CGSize) -> Void
     @AppStorage(AppStorageKeys.monitorReplaceHomeWithTilde) private var monitorReplaceHomeWithTilde = false
     @State private var draft = ""
@@ -32,7 +33,7 @@ struct SessionMenuView: View {
         let session = controller.session
         VStack(alignment: .leading, spacing: 12) {
             header(session)
-            if let session {
+            if let session, controller.mode != .snooze {
                 TimelineView(.periodic(from: .now, by: SessionSlotGridLayout.runTimeRefreshInterval)) { context in
                     info(session, now: context.date)
                 }
@@ -42,6 +43,16 @@ struct SessionMenuView: View {
             case .menu: actions(session)
             case .rename: editor(placeholder: "Custom name", initial: session?.customName)
             case .note: editor(placeholder: "Note", initial: session?.note)
+            case .snooze:
+                if let editor = controller.snoozeEditor {
+                    SnoozeEditorView(
+                        presentation: editor, currentDeadline: controller.snoozeDeadline,
+                        suggestionsHeight: suggestionsHeight,
+                        onSave: { controller.saveSnooze($0, for: editor, now: $1) },
+                        onCancel: { controller.apply(.back) }
+                    )
+                    .id(editor.id)
+                }
             }
         }
         .padding(16)
@@ -82,6 +93,9 @@ struct SessionMenuView: View {
                 Text("\(session.agentDisplayName) · \(session.state.displayText)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let deadline = session.snoozedUntil, controller.mode != .snooze {
+                    SnoozeDeadlineLabel(deadline: deadline, full: true)
+                }
             }
         }
     }

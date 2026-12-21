@@ -14,6 +14,7 @@ The SessionManager is the central state manager for tracking agent sessions (Cla
 - [Activation and notifications](#activation-and-notifications)
 - [Reorder animations](#reorder-animations)
 - [Backburner handling](#backburner-handling)
+- [Snooze handling](#snooze-handling)
 - [Stale session cleanup](#stale-session-cleanup)
 
 ## Implementation
@@ -22,7 +23,7 @@ The SessionManager is the central state manager for tracking agent sessions (Cla
 
 - `@Observable` singleton
 - In-memory session storage
-- Durable conversation notes and hidden/backburner dispositions in separate stores
+- Durable conversation notes and hidden/priority/backburner/snooze dispositions in separate stores
 - Cycling logic via CyclingEngine
 - State transitions with animations
 
@@ -91,7 +92,7 @@ from hook and terminal events after every app launch.
 
 ## Conversation Dispositions
 
-`SessionDispositionStore` persists Hide, Prio and backburner intent under `(agent, agentSessionID)`, independently of
+`SessionDispositionStore` persists Hide, Prio, indefinite backburner and timed snooze intent under `(agent, agentSessionID)`, independently of
 `SessionNoteStore` and `HiddenBindingStore`. `SessionManager.shared` injects a UserDefaults-backed store;
 ordinary `SessionManager()` instances use an in-memory disposition store. A row's terminal/pane ID identifies
 its live location, while its conversation identity owns durable intent. Duplicate live rows synchronize every
@@ -99,7 +100,7 @@ disposition field, with one persistence update and automation effects only for t
 conversation in the same pane loads its own disposition, never the old conversation's.
 
 Until a stable nonempty conversation identity arrives, choices remain on the live row. Per-field transient
-overrides distinguish explicit Unhide/Reactivate from untouched state. Filling the missing identity applies
+overrides distinguish explicit Unhide/Reactivate and snooze set/clear from untouched state. Filling the missing identity applies
 those overrides over the stored disposition, persists the reconciled result and synchronizes duplicate rows.
 A stable identity replacement loads the replacement's stored intent and clears deferred work from the previous
 conversation. The row takes its working directory, Git metadata, and session details from the replacement hook.
@@ -107,11 +108,12 @@ conversation. The row takes its working directory, Git metadata, and session det
 The `sessionDispositions` UserDefaults data contains a version-1 envelope of records. Writes sort records by
 agent/session ID and JSON keys for deterministic encoding. Decoding skips malformed records and invalid keys;
 the last valid duplicate wins, including an empty record that clears an earlier one. Empty dispositions are
-removed. Corrupt or unsupported envelopes log an error and yield an empty in-memory store.
+removed. The optional snooze field is backward-compatible with existing version-1 records; see
+[Snooze handling](#snooze-handling). Corrupt or unsupported envelopes log an error and yield an empty in-memory store.
 
 `Session.isHidden` is orthogonal to `SessionState`: Hide changes neither state nor busy timestamps, so hooks,
 metadata, turn durations and busy-time commits continue. `Session.isCycleEligible` combines the state-only
-`SessionState.isIncludedInCycle` with `!isHidden`; keep the state-only predicate where the prior state is
+`SessionState.isIncludedInCycle` with `!isHidden` and `!isSnoozed`; keep the state-only predicate where the prior state is
 needed, such as Antigravity backburner wake logic.
 
 `SessionManager.listedSessions` applies the launch-scoped `showsHiddenSessions` flag, initially false, and
@@ -140,7 +142,7 @@ enum SessionState: String, Codable {
     case working     // Claude is processing
     case idle        // Waiting for user input
     case permission  // Waiting for permission
-    case backburner  // Manually deprioritized
+    case backburner  // Indefinitely shelved or waiting with an active snooze
     case compacting  // Context compaction
 
     var isIncludedInCycle: Bool {
@@ -246,7 +248,7 @@ groups appear at the end. A mode change or removal of all rows resets the script
 `SessionManager` records the current queue settings so delayed callbacks from either SwiftUI view
 preserve the accepted order.
 
-Batch backburner and reactivation use the normal state transition path. In manager order, the first
+Batch backburner, snooze and reactivation use the normal state transition path. In manager order, the first
 selected row needing a transition initiates the update for its persistent conversation, and duplicate
 rows follow it. The batch shares one timestamp and each dirty store flushes once at the end.
 Scripted writes reconcile the cycling cursor by row identity and tag the update with a revision
@@ -262,7 +264,7 @@ delegates fired actions to `HotkeyManager` (`Managers/HotkeyManager.swift`), whi
 | `⌘⇧K` / `⌘⇧J` | Cycle forward / backward through cyclable sessions |
 | `⌘⇧L` | Backburner the current session |
 | `⌘⇧O` | Send the current session to the back of its queue (Fair/Prio only) |
-| `⌘⇧H` | Reactivate all backburnered sessions |
+| `⌘⇧H` | Reactivate all manually backburnered sessions |
 | `⌘⇧;` | Show monitor (popover → main window → dismiss cycle) |
 | `⌘⇧E` | Jump to the session from the most recent delivered notification |
 | `⌘⇧M` | Open the session menu for the focused tracked session |
@@ -276,8 +278,8 @@ The jump-to-latest shortcut resolves `SessionManager.lastNotificationTarget`, in
 ShortcutKit 0.8.0 binds local dispatch handlers per activation. `keyWindowShortcutContext` mounts only for the
 receiving key window. The monitor composes the shared `sessionList` context with its own `sessionMonitor`
 context (`E` Hide/Unhide, `⌘E` Show Hidden, `Y` Prio, no key repeat); the popover mounts only `sessionList`.
-The session menu (`SessionMenuManager`) mounts both contexts while its panel is key and its name or note field is
-closed, so the same bindings drive it; `SessionRowAction.shortcut` maps its four actions to their shortcut actions
+The session menu (`SessionMenuManager`) mounts both contexts while its panel is key and its name, note or snooze editor is
+closed, so the same bindings drive it; `SessionRowAction.shortcut` maps the menu actions to their shortcut actions
 and it ignores the rest. Its panel is a non-activating key `NSPanel`, so the terminal stays the active app and
 `focusedTrackedSession` stays valid while it is open. It handles `Escape` and `Control-C` in `sendEvent` and consumes
 Command key equivalents so they never reach Juggler's main menu. It resolves its session by pane and conversation
@@ -289,7 +291,14 @@ Capture whether a terminal is frontmost **synchronously** in `HotkeyManager.disp
 asynchronous work starts; the answer changes as soon as activation begins.
 
 `ShortcutAction` raw values are persistence identifiers. Renaming a case requires migrating saved
-bindings: add a `ShortcutMigration` to `ShortcutCenter.migrations` (`editNote` became `sessionMenu`).
+bindings: add a `ShortcutMigration` to the migration list in `ShortcutCenter.makeRegistry` (`editNote` became `sessionMenu`).
+The default bare S for Snooze is registered without key repeat. On upgrade, the factory leaves Snooze
+unbound if an existing custom discrete shortcut or sequence in the global, session list or monitor
+context starts with S, preserving an explicit Snooze override if present. The application records
+`migratedSnoozeShortcut` only after a successful registry reload, including any migration writeback.
+Unreadable saved overrides leave the marker incomplete, so restoring valid overrides permits the migration
+to retry. After the marker is saved, subsequent customization and reset use ordinary ShortcutKit behavior.
+[ShortcutCenter](../../juggler/Managers/ShortcutCenter.swift)
 
 ## Activation and Notifications
 
@@ -297,7 +306,7 @@ Every activation surface delegates to serialized `SessionActivator`. It validate
 when dequeued and again immediately before the terminal bridge call, resolving the row's current location.
 After terminal operations suspend, activation revalidates the target address and activation lifetime before
 continuing or reporting success. Explicit row click/Return activation can target a listed hidden row.
-Cycle and automatic policies require `isCycleEligible`. `activateFirstAvailable`
+Cycle and automatic policies require `isCycleEligible`. Explicit activation also remains available for snoozed rows. `activateFirstAvailable`
 skips terminal targets confirmed gone until a live candidate activates or none remain. Global Backburner and
 Send to Back no-op for a focused hidden row.
 
@@ -325,7 +334,7 @@ Last Notification recording, banner clicks, terminal-focus handoff and the Last 
 the target using the token and conversation, allowing activation to follow a relocated row. Completion order
 cannot replace a newer delivered target with an older one. Hidden rows never send
 or resolve notification targets. Hide rotates the token and clears its Last Notification reference; Unhide does
-not revive a pre-hide banner. Identity replacement rotates validity as well. A rejected old banner cannot
+not revive a pre-hide banner. Identity replacement and a new or changed snooze rotate validity as well. Snoozed rows neither send nor resolve notification targets, even if busy. A rejected old banner cannot
 activate its terminal; macOS can still foreground the posting app as described in the
 [platform limitation](overview.md#notification-click-activation).
 
@@ -370,7 +379,8 @@ turn-count baselines by hooklinesinker binding. Backburnered rows continue mergi
 while retaining `.backburner`. Hide is independent: waking or explicitly reactivating does not unhide a conversation.
 
 Live `UserPromptSubmit` (Cursor: `beforeSubmitPrompt`) wakes it. Antigravity, which has no such event, wakes on a working event only if it was
-awaiting the user when shelved. Explicit Reactivate clears the persisted backburner field across duplicate rows.
+awaiting the user when shelved. Explicit Reactivate clears the persisted backburner field across duplicate rows. Reactivate All clears
+only indefinite backburner, including offline dispositions. See [Snooze handling](#snooze-handling) for timed snooze.
 
 Launch hydration is more conservative. The incoming `observedAt` must be strictly newer than `backburneredAt`,
 and one of these must prove activity while Juggler was offline:
@@ -382,6 +392,126 @@ and one of these must prove activity while Juggler was offline:
 Missing, malformed or negative counts, unknown bindings, unchanged counts and older/equal timestamps do not prove
 a wake. A generic newer working snapshot alone is insufficient. Ambiguous snapshots remain shelved until a live
 prompt, qualifying Antigravity event or explicit Reactivate. Hydration does not trigger automatic activation.
+
+## Snooze Handling
+
+`SessionDisposition` has an optional `SnoozeDisposition` containing the absolute deadline, set time, and
+saved awaiting-user, reported-turn and observation-time evidence by binding. It uses the same version-1
+store as indefinite backburner. A valid snooze and indefinite backburner are mutually exclusive;
+setting either replaces the other. Invalid snooze data (including nonfinite dates or a deadline at or
+before the set time) is discarded without discarding independent Hide or Prio flags. A valid snooze
+wins if decoded alongside an indefinite backburner. A due deadline is pruned separately.
+[Disposition model](../../juggler/Models/SessionDisposition.swift)
+
+### Phase and work evidence
+
+Each row retains its latest accepted actual hook state separately from its last attributed hook phase.
+The latter records source, binding, observation time, reported turn count and reliability. Both are
+in-memory and reset on conversation replacement. An idless protocol status can update the actual
+phase and metadata without replacing the attributed history or supplying new work evidence. This
+distinction lets a later attributable phase still identify a transition after intervening idless updates.
+
+Indefinite backburner projects every phase as `.backburner`. Snooze projects actual idle and
+permission as `.backburner`, while working and compacting retain their busy state and accounting.
+Snoozing a busy row leaves its current busy stretch intact. Clearing or expiring a timed snooze
+restores each row's own actual phase, including when a duplicate has a different phase. Converting
+indefinite backburner to snooze likewise projects the retained actual phase. Hide and Prio remain
+independent.
+
+The default-on `clearSnoozeOnBusy` preference clears timed intent on proven new work, including
+a reliable waiting-to-busy transition (idle or permission to working or compacting), a fresh
+timestamped busy prompt or a distinct reported turn. With the preference off, the deadline stays
+active through work and later waiting phases. A permission prompt alone, same-turn busy updates
+and repeated or activity-only events do not prove resumed work. In particular, setting a snooze
+during work records a busy baseline even if the last attributed phase indicates waiting; waiting
+evidence requires both the actual phase and reliable attributed history to be waiting.
+
+`SnoozeWorkEvidence` checks freshness against the saved and previous matching-binding observations.
+An explicit nonnegative reported turn count must exceed a known baseline; a default or absent count
+and an unknown binding's count are insufficient. Equal-time conflicting attributed phases stay unreliable
+even if idless updates intervene. A subsequent fresh distinct count or timestamped prompt can prove
+work independently of ambiguous phase history. Live attributed phase progress can establish freshness
+relative to the producer's prior observation despite a host-clock mismatch at scheduling.
+
+Hydration and ledger reconciliation require newer evidence when no reliable live history is available.
+A newer busy snapshot can clear a deadline if its evidence establishes a new turn or a resume from
+the saved waiting baseline; ambiguous busy snapshots retain snooze. Legacy live Antigravity hooks
+without a binding or producer timestamp can establish a waiting-to-busy resume from their retained
+phase or saved awaiting-user evidence. Hydration does not produce live turn counts or attention.
+[Work evidence](../../juggler/Models/SnoozeWorkEvidence.swift) · [Session model](../../juggler/Models/Session.swift)
+
+### Identity and scheduling
+
+The conversation identity owns the deadline, including offline conversations. Duplicate rows share
+one stored disposition but project their own actual states. Binding relocation preserves the deadline
+and live row UUID. A different conversation claiming the pane loads its own disposition. A provisional
+row keeps timed intent locally and merges explicit set/clear overrides when its identity arrives;
+removing the provisional row also removes its deadline from scheduling. Removing a known row
+preserves the stored deadline. Reset Sessions clears all snoozes. Explicit clearing, including selected
+Reactivate, is quiet and idempotent and restores the actual phase. Reactivate All affects indefinite
+backburner only.
+
+`SessionManager` batches disposition, busy-time and scheduling changes. The single MainActor
+`SnoozeDeadlineScheduler` arms a cancellable one-shot sleep for the earliest deadline across the
+persisted store and provisional live rows. Unchanged earliest deadlines leave the timer alone.
+Long delays are bounded to a representable sleep duration. Timer callbacks check their generation,
+read fresh wall-clock time and re-evaluate current deadlines; clearing or replacing a deadline
+cannot resurrect it through a stale callback. Clock-change and workspace-wake notifications cancel
+the timer and reconcile against wall time before rearming. Closing an editor or monitor has no effect
+on scheduling. There is no repeating snooze poll.
+
+App startup starts scheduling after the duplicate-instance check and quietly prunes due entries.
+Expiry attention is disabled until launch hydration and initial reconciliation finish (also if restore
+is disabled or fails), with a final silent due-entry sweep before enabling it. App termination stops
+the scheduler and removes clock/wake observers before asynchronous teardown. A deadline that passes
+while the app is closed is therefore restored as cleared without an alert.
+[Session manager](../../juggler/Managers/SessionManager.swift) ·
+[Scheduler](../../juggler/Managers/SnoozeDeadlineScheduler.swift) ·
+[App lifecycle](../../juggler/JugglerApp.swift)
+
+### Expiry and attention
+
+Expiry updates all due live and offline dispositions in a single batch, using one timestamp, one
+dirty-store flush and one deadline refresh. Final state and queue order determine attention.
+Eligible visible waiting rows rejoin the ordinary queue according to the current mode, priority
+and permission-first rules. If the waiting queue was empty, Auto Restart can request the resulting
+first eligible expired row, subject to normal focus and request-validity checks. At most one idle or
+permission notification is issued per conversation, choosing the first eligible duplicate in resulting
+queue order whose notification preference is enabled. Hidden, offline, busy and otherwise ineligible
+rows receive no expiry attention. Hook processing and expiry use the same MainActor update path and
+share notification policy so a due hook uses the accepted actual phase without a second reminder for
+the same transition.
+
+Setting or replacing a snooze invalidates pending automatic and cycle-navigation work, including
+undo/retry contexts, and notification tokens for affected rows. Shared invalidatable navigation
+contexts prevent a snooze/clear round trip from reviving a stale request. Activation completion
+revalidates these contexts before changing focus or presenting feedback. Busy snoozed rows cannot
+serve as automatic or last-active navigation anchors. Explicit activation remains possible.
+See [Activation and notifications](#activation-and-notifications).
+
+### Editor targets and dates
+
+The monitor, popover and session panel share the snooze editor and date parser. The presentation
+captures the original row/conversation and reset generation, allowing edits to follow relocation
+and first identity assignment, and to update a known conversation even if its row has gone.
+After reset or loss of the original provisional target, submission fails safely. For the global
+session panel, a successful set can use Go to Next on Backburner only if the current focused row
+still belongs to the edited conversation. Clearing is quiet. The editor acquires window-scoped
+keyboard ownership while open to keep suggestion navigation and native text input separate from
+row shortcuts, and releases it on dismissal.
+
+The draft holds the selected concrete deadline until its text changes, and submission validates
+that date again against the manager's current time. Clear is a distinct option; invalid text
+cannot clear a snooze. Minute/hour durations are elapsed time, while day/week durations are
+local calendar offsets preserving clock time. Explicit ISO dates use the Gregorian calendar;
+localized numeric dates use the supplied calendar and locale. Date-only inputs use 09:00,
+nonexistent local clock times are rejected, and a repeated fall-back time uses the earlier future
+occurrence with its UTC offset included in the resolved preview. Parser results must fit the
+scripting timestamp range. The preview and commit share the same resolved date so a moving
+clock cannot silently change a selected suggestion.
+[Date parser](../../juggler/Models/SnoozeDateParser.swift) ·
+[Draft](../../juggler/Models/SnoozeEditorDraft.swift) ·
+[Shared editor](../../juggler/Views/SnoozeEditorView.swift) · [Local scripting API](scripting.md)
 
 ## Stale Session Cleanup
 

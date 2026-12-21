@@ -4,7 +4,7 @@ import Testing
 import UserNotifications
 
 @MainActor
-private final class NotificationDeliveryRecorder {
+final class NotificationDeliveryRecorder {
     var requests: [UNNotificationRequest] = []
     var completions: [@MainActor (Bool) -> Void] = []
 
@@ -44,6 +44,30 @@ struct SessionNotificationTargetTests {
         #expect(manager.lastNotificationTarget == nil)
         let fresh = try #require(manager.makeNotificationTarget(sessionID: "row"))
         manager.recordLastNotification(fresh)
+        #expect(manager.lastNotificationTarget == fresh)
+    }
+
+    @Test func snoozingInvalidatesDeliveredAndInFlightNotificationTargets() throws {
+        let (manager, notifications, delivery) = makeNotificationManager()
+        let row = makeSession("pane", state: .working)
+        manager.testSetSessions([row])
+        let target = try #require(manager.makeNotificationTarget(sessionID: row.id))
+        manager.recordLastNotification(target)
+        notifications.sendNotification(title: "Idle", body: "pane", target: target)
+        let now = Date()
+        #expect(manager.setSessionSnooze(for: row, until: now + 60, now: now))
+        #expect(manager.sessions[0].state == .working)
+        #expect(manager.makeNotificationTarget(sessionID: row.id) == nil)
+        #expect(manager.lastNotificationTarget == nil)
+        #expect(manager.setSessionSnooze(for: row, until: nil, now: now))
+        delivery.completions[0](true)
+        notifications.sendNotification(title: "Idle", body: "stale", target: target)
+        #expect(delivery.requests.count == 1)
+        #expect(manager.session(for: target) == nil)
+        #expect(manager.lastNotificationTarget == nil)
+        let fresh = try #require(manager.makeNotificationTarget(sessionID: row.id))
+        notifications.sendNotification(title: "Idle", body: "pane", target: fresh)
+        delivery.completions[1](true)
         #expect(manager.lastNotificationTarget == fresh)
     }
 
@@ -150,8 +174,8 @@ struct SessionNotificationTargetTests {
         manager.testSetSessions([makeSession("row")])
         let target = try #require(manager.makeNotificationTarget(sessionID: "row"))
         let originalAutomationToken = manager.sessions[0].automationToken
-        manager.updateSessionState(sessionID: "row", state: .working)
-        manager.updateSessionState(sessionID: "row", state: .idle)
+        manager.testUpdateSessionState(sessionID: "row", state: .working)
+        manager.testUpdateSessionState(sessionID: "row", state: .idle)
         #expect(manager.sessions[0].automationToken != originalAutomationToken)
         #expect(manager.session(for: target)?.id == "row")
         manager.recordLastNotification(target)

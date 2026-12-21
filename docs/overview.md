@@ -10,7 +10,7 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 
 - **Global hotkeys** to cycle through idle sessions (`⇧⌘J`/`⇧⌘K`)
 - **Menu bar popover** showing sessions, with a shared Show Hidden view control in the monitor
-- **Backburner queue** to temporarily deprioritize sessions
+- **Backburner queue** to deprioritize sessions manually or [snooze them until a deadline](features/cycle-sessions.md#snooze)
 - **Tab/pane highlighting** to quickly spot the active session
 - **Notifications** when sessions become idle or need permission
 
@@ -26,7 +26,7 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 ### Features (what each does)
 
 - [**Features Overview**](features/overview.md) - What each feature does
-  - [Cycle Sessions](features/cycle-sessions.md) - Session cycling and queue modes
+  - [Cycle Sessions](features/cycle-sessions.md) - Session cycling, queue modes, backburner and snooze
   - [Highlight Color](features/highlight-color.md) - Active-session highlight color rules
   - [Notifications](features/notification.md) - Notification system
   - [Menu Bar Popover](features/popover.md) - Popover UI
@@ -39,7 +39,7 @@ Juggler solves the "context switching" problem when running multiple Claude Code
 
 - [**Tech Overview**](tech/overview.md) - Architecture and components
   - [Hook Server](tech/hook-server.md) - HTTP API for agent hooks
-  - [Local Scripting](tech/scripting.md) - List, update, dismiss, reorder sessions and toggle controls from scripts
+  - [Local Scripting](tech/scripting.md) - List, update, snooze, dismiss, reorder sessions and toggle controls from scripts
   - [iTerm2 Daemon](tech/iterm2-daemon.md) - Python daemon protocol
   - [iTerm2 Bridge](tech/iterm2-bridge.md) - Daemon supervisor lifecycle and auto-recovery
   - [Terminal Bridges](tech/terminal-bridges.md) - Bridge protocol abstracting terminal APIs

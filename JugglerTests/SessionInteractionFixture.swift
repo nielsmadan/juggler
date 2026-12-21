@@ -184,7 +184,7 @@ final class InteractionFixture {
     }
 
     func setBusy(_ name: String, compacting: Bool = false) {
-        manager.updateSessionState(
+        manager.testUpdateSessionState(
             sessionID: name, state: compacting ? .compacting : .working,
             allowsAutomation: false
         )

@@ -92,6 +92,19 @@ struct BackburnerActionTests {
         #expect(await fixture.bridge.recordedActivationCalls().isEmpty)
     }
 
+    @Test func globalReactivateAllSkipsTimedSnoozes() async throws {
+        let fixture = await Fixture.make([makeSession("waiting"), makeSession("busy", state: .working)])
+        fixture.manager.updateFocusedSession(terminalSessionID: "waiting")
+        let now = Date()
+        for session in fixture.manager.sessions {
+            #expect(fixture.manager.setSessionSnooze(for: session, until: now + 60, now: now))
+        }
+        await fixture.hotkeys.handleReactivateAll()
+        #expect(fixture.feedback == ["No Backburnered Sessions"])
+        #expect(fixture.manager.sessions.allSatisfy { $0.isSnoozed })
+        #expect(await fixture.bridge.recordedActivationCalls().isEmpty)
+    }
+
     @Test func reactivateAllWithOnlyHiddenSessionsExplainsWithoutActivating() async {
         let fixture = await Fixture.make([makeSession("hidden", state: .backburner)])
         fixture.manager.setSessionHidden(sessionID: "hidden", isHidden: true)

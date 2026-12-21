@@ -77,6 +77,7 @@ Upgrades and ordinary reinstalls preserve integrations. Other tools' hooks and s
 - **Queue modes** - Fair (round-robin), Priority (most recent first), Static (creation order), or Grouped (by window)
 - **Permission-first queue** - Optionally keep quick permission decisions ahead of ordinary idle sessions
 - **Backburner** - Park sessions you don't need right now. They stay tracked but won't appear in your cycle
+- **Snooze** - Park a conversation until a chosen time, then return it to your waiting queue when it needs attention
 - **Hide sessions** - Keep a conversation tracked without showing it in the list, cycling to it, or notifying you. Hide and backburner choices survive restarts
 - **Session notes** - Add a short note to a conversation, from the monitor or the `⇧⌘M` session menu, and see it in the monitor and beacon when you return
 - **Idle time stats** - Per-session and global idle vs. working time
@@ -90,9 +91,9 @@ Upgrades and ordinary reinstalls preserve integrations. Other tools' hooks and s
 | `⇧⌘J` | Cycle backward |
 | `⇧⌘L` | Backburner current session |
 | `⇧⌘O` | Send current session to back of queue |
-| `⇧⌘H` | Reactivate all backburnered sessions |
+| `⇧⌘H` | Reactivate all manually backburnered sessions |
 | `⇧⌘E` | Activate session from last notification |
-| `⇧⌘M` | Session menu for the focused tracked session: prio, hide, rename, note |
+| `⇧⌘M` | Session menu for the focused tracked session: prio, hide, rename, note, snooze |
 | `⇧⌘;` | Toggle popover / open monitor |
 
 All shortcuts are customizable in Settings.
@@ -103,17 +104,37 @@ Revealed hidden rows are dimmed with an eye-slash marker and can still be opened
 A hidden session you click into is listed temporarily while you work in it.
 Show Hidden also affects the popover, and starts off each time Juggler launches. These two shortcuts apply only
 in the monitor. `Y` marks the selected conversation as prio: in Fair mode it then jumps the queue whenever it starts
-waiting. Settings lets you pick up to three row action buttons (Rename, Note, Hide, Prio) or none.
+waiting. Settings lets you pick up to three row action buttons (Rename, Note, Hide, Prio, Snooze) or none.
 
-From any app, `⇧⌘M` opens a session menu over the focused terminal with the session's details and the same four
+With a tracked terminal focused, `⇧⌘M` opens a session menu over the terminal with the session's details and the same five
 actions, using the same keys. One change closes it; `Escape` or `Control-C` closes it without changes.
 
 Hiding keeps state updates and busy time running. The stats footer reads `X/Y busy, B backburnered, Z hidden`,
-where X/Y leave out hidden and backburnered rows. Hide follows the agent conversation, so a new conversation in the
+where X/Y leave out hidden rows and rows in the backburner state. Snoozed waiting rows count as
+backburnered and snoozed working or compacting rows count as busy unless hidden. Hide follows the agent conversation, so a new conversation in the
 same pane starts clean.
-Settings → General → **Reset Sessions…** clears tracked rows and saved hide/backburner choices while preserving
+Settings → General → **Reset Sessions…** clears tracked rows and saved hide/prio/backburner/snooze choices while preserving
 conversation notes. The popover's **Remove** action is a separate cleanup for stale rows; new activity can bring
 a removed row back.
+
+### Snooze sessions
+
+Press `S` on a selected row in the monitor or menu bar popover, or open `⇧⌘M` for the focused
+session and press `S`. You can also use **Snooze…** in the popover's row context menu or configure
+a Snooze row button in Settings. The editor starts empty with suggestions, including 15 minutes
+and tomorrow at 9am. Type a deadline such as `1h 30m`, `tomorrow at 2pm`, or `next Monday`,
+check the preview, and press Return. Dates without a time default to 9am local time.
+
+A clock and deadline mark snoozed rows. To clear a snooze, press `S` again and Return (the
+literal **Clear snooze** is selected), or use `Shift+L` in the session list. Typing over the
+selected text reschedules the snooze. `L` or `⇧⌘L` converts it to manual backburner, while
+Reactivate All leaves timed snoozes scheduled.
+
+Snoozes follow conversations across restarts. By default they clear when the agent starts new
+work. Turn off **Clear snooze when session starts working** in Settings → General → Backburner
+to retain the deadline through work. When a snooze expires while Juggler is running, waiting
+sessions can notify you and rejoin the cycle. See [Snooze](docs/features/cycle-sessions.md#snooze)
+for date syntax, notifications and expiry behavior.
 
 ## Compatibility
 
@@ -162,7 +183,7 @@ and installs hooks for whichever agents live there.
 
 ## Scripting
 
-Local scripts can list all tracked sessions, update session state and metadata (backburner, hide,
+Local scripts can list all tracked sessions, update session state and metadata (backburner, snooze, hide,
 prioritize, rename, note), dismiss rows, send a session to the back of the queue, reorder the queue,
 and read or toggle queue and monitor controls. Later session activity follows the usual queue rules.
 

@@ -29,42 +29,125 @@ nonisolated struct BackburnerDisposition: Codable, Equatable {
     }
 }
 
-nonisolated struct SessionDisposition: Codable, Equatable {
-    var isHidden: Bool
-    var isPrioritized: Bool
-    var backburner: BackburnerDisposition?
+nonisolated struct SnoozeDisposition: Codable, Equatable {
+    let until: Date
+    let setAt: Date
+    let wasAwaitingUser: Bool
+    let turnsByBinding: [String: Int]
+    let awaitingByBinding: [String: Bool]
+    let observedAtByBinding: [String: Date]
 
-    static let empty = SessionDisposition(isHidden: false, backburner: nil)
+    var isValid: Bool {
+        until.timeIntervalSinceReferenceDate.isFinite && setAt.timeIntervalSinceReferenceDate.isFinite
+            && until > setAt
+    }
 
-    init(isHidden: Bool, isPrioritized: Bool = false, backburner: BackburnerDisposition? = nil) {
-        self.isHidden = isHidden
-        self.isPrioritized = isPrioritized
-        self.backburner = backburner
+    init(until: Date, setAt: Date, wasAwaitingUser: Bool,
+         turnsByBinding: [String: Int] = [:], awaitingByBinding: [String: Bool] = [:],
+         observedAtByBinding: [String: Date] = [:]) {
+        self.until = until
+        self.setAt = setAt
+        self.wasAwaitingUser = wasAwaitingUser
+        self.turnsByBinding = turnsByBinding.filter { !$0.key.isEmpty && $0.value >= 0 }
+        self.awaitingByBinding = awaitingByBinding.filter { !$0.key.isEmpty }
+        self.observedAtByBinding = observedAtByBinding.filter {
+            !$0.key.isEmpty && $0.value.timeIntervalSinceReferenceDate.isFinite
+        }
     }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        isHidden = try container.decode(Bool.self, forKey: .isHidden)
-        isPrioritized = try container.decodeIfPresent(Bool.self, forKey: .isPrioritized) ?? false
-        backburner = try container.decodeIfPresent(BackburnerDisposition.self, forKey: .backburner)
+        try self.init(
+            until: container.decode(Date.self, forKey: .until),
+            setAt: container.decode(Date.self, forKey: .setAt),
+            wasAwaitingUser: container.decode(Bool.self, forKey: .wasAwaitingUser),
+            turnsByBinding: container.decodeIfPresent([String: Int].self, forKey: .turnsByBinding) ?? [:],
+            awaitingByBinding: container.decodeIfPresent([String: Bool].self, forKey: .awaitingByBinding) ?? [:],
+            observedAtByBinding: container.decodeIfPresent([String: Date].self, forKey: .observedAtByBinding) ?? [:]
+        )
+        guard isValid else {
+            throw DecodingError.dataCorruptedError(forKey: .until, in: container, debugDescription: "Invalid snooze")
+        }
+    }
+}
+
+nonisolated struct SessionDisposition: Codable, Equatable {
+    var isHidden: Bool
+    var isPrioritized: Bool
+    var backburner: BackburnerDisposition? {
+        didSet {
+            if backburner != nil { snooze = nil }
+        }
+    }
+
+    var snooze: SnoozeDisposition? {
+        didSet {
+            if snooze?.isValid == false { snooze = nil }
+            if snooze != nil { backburner = nil }
+        }
+    }
+
+    static let empty = SessionDisposition(isHidden: false, backburner: nil)
+
+    init(isHidden: Bool, isPrioritized: Bool = false, backburner: BackburnerDisposition? = nil,
+         snooze: SnoozeDisposition? = nil) {
+        self.isHidden = isHidden
+        self.isPrioritized = isPrioritized
+        self.snooze = snooze.flatMap { $0.isValid ? $0 : nil }
+        self.backburner = self.snooze == nil ? backburner : nil
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            isHidden: container.decode(Bool.self, forKey: .isHidden),
+            isPrioritized: container.decodeIfPresent(Bool.self, forKey: .isPrioritized) ?? false,
+            backburner: container.decodeIfPresent(BackburnerDisposition.self, forKey: .backburner),
+            snooze: try? container.decodeIfPresent(SnoozeDisposition.self, forKey: .snooze)
+        )
+    }
+
+    @MainActor
+    func projectedState(actual: SessionState) -> SessionState {
+        if backburner != nil || (snooze != nil && actual.isIncludedInCycle) { return .backburner }
+        return actual
     }
 }
 
 nonisolated struct TransientDispositionOverrides: Equatable {
-    enum Backburner: Equatable {
+    private enum Backburner: Equatable {
         case unchanged
         case set(BackburnerDisposition?)
     }
 
+    private enum Snooze: Equatable {
+        case unchanged
+        case set(SnoozeDisposition?)
+    }
+
     var isHidden: Bool?
     var isPrioritized: Bool?
-    var backburner: Backburner = .unchanged
+    private var backburner: Backburner = .unchanged
+    private var snooze: Snooze = .unchanged
+
+    init() {}
+
+    mutating func setBackburner(_ disposition: BackburnerDisposition?) {
+        backburner = .set(disposition)
+        if disposition != nil { snooze = .set(nil) }
+    }
+
+    mutating func setSnooze(_ disposition: SnoozeDisposition?) {
+        snooze = .set(disposition)
+        if disposition != nil { backburner = .set(nil) }
+    }
 
     func applying(to stored: SessionDisposition) -> SessionDisposition {
         var result = stored
         if let isHidden { result.isHidden = isHidden }
         if let isPrioritized { result.isPrioritized = isPrioritized }
         if case let .set(backburner) = backburner { result.backburner = backburner }
+        if case let .set(snooze) = snooze { result.snooze = snooze }
         return result
     }
 }

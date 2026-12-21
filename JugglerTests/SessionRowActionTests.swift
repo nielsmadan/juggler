@@ -53,6 +53,11 @@ struct SessionRowActionTests {
         settings.binding(for: .third).wrappedValue = .prio
         #expect(settings.actions == [.prio, .note, .prio])
         #expect(defaults.string(forKey: "monitorRowActionFirst") == "prio")
+
+        for position in RowActionPosition.allCases {
+            settings.binding(for: position).wrappedValue = .snooze
+        }
+        #expect(settings.actions == [.snooze, .snooze, .snooze])
     }
 
     @Test func clearingEverySlotLeavesNoActions() {
@@ -69,6 +74,7 @@ struct SessionRowActionTests {
     @Test func prioIsAvailableOnlyInFair() {
         #expect(QueueOrderMode.allCases.filter { SessionRowAction.prio.isAvailable(in: $0) } == [.fair])
         #expect(QueueOrderMode.allCases.allSatisfy { SessionRowAction.hide.isAvailable(in: $0) })
+        #expect(QueueOrderMode.allCases.allSatisfy { SessionRowAction.snooze.isAvailable(in: $0) })
     }
 
     @Test func actionLabelsAndIconsReflectTheSession() {
@@ -81,6 +87,8 @@ struct SessionRowActionTests {
         #expect(SessionRowAction.hide.icon(for: session) == "eye.slash")
         #expect(SessionRowAction.prio.label(for: session) == "Prioritize session")
         #expect(SessionRowAction.prio.icon(for: session) == "flag")
+        #expect(SessionRowAction.snooze.label(for: session) == "Snooze…")
+        #expect(SessionRowAction.snooze.icon(for: session) == "clock")
         session.note = "A note"
         session.disposition.isHidden = true
         session.disposition.isPrioritized = true
@@ -90,6 +98,30 @@ struct SessionRowActionTests {
         #expect(SessionRowAction.hide.icon(for: session) == "eye")
         #expect(SessionRowAction.prio.label(for: session) == "Unprioritize session")
         #expect(SessionRowAction.prio.icon(for: session) == "flag.fill")
+    }
+
+    @Test(arguments: [SessionState.idle, .permission, .working, .compacting])
+    func snoozedWaitingAndBusyRowsOfferBothExplicitShelvingActions(state: SessionState) throws {
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let manager = TestFixtures.isolatedSessionManager()
+        let target = makeSession("row", state: state)
+        manager.testSetSessions([target])
+        #expect(SessionRowContextAction.allCases.filter { $0.isAvailable(for: target) }
+            == [.rename, .editNote, .backburner, .snooze])
+
+        #expect(manager.setSessionSnooze(for: target, until: now + 3600, now: now))
+        let snoozed = try #require(manager.sessions.first)
+        #expect(snoozed.snoozedUntil == now + 3600)
+        #expect(snoozed.state == (state.isIncludedInCycle ? .backburner : state))
+        #expect(SessionRowAction.snooze.label(for: snoozed) == "Edit snooze…")
+        #expect(SessionRowAction.snooze.icon(for: snoozed) == "clock.fill")
+        #expect(SessionRowContextAction.allCases.filter { $0.isAvailable(for: snoozed) }
+            == [.rename, .editNote, .backburner, .reactivate, .snooze])
+
+        manager.backburnerSession(terminalSessionID: target.id, now: now + 1)
+        let manual = try #require(manager.sessions.first)
+        #expect(SessionRowContextAction.allCases.filter { $0.isAvailable(for: manual) }
+            == [.rename, .editNote, .reactivate, .snooze])
     }
 
     @Test(arguments: 0 ... 3, [false, true])

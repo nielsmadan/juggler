@@ -4,8 +4,7 @@
 //
 //  Declares the app's keyboard-shortcut actions for ShortcutKit. Each enum's
 //  raw value is the stable persistence id (never rename a case — migrate
-//  instead). Default shortcut literals are what users who never customised a
-//  binding get, so changing one rebinds them.
+//  instead). Changing a default shortcut rebinds actions without a stored override.
 //
 
 import Foundation
@@ -45,7 +44,7 @@ enum GlobalAction: String, ShortcutAction {
             .init(
                 "Session Menu:",
                 Shortcut("cmd+shift+m"),
-                description: "Opens a menu to prioritize, hide, rename or note the focused tracked session."
+                description: "Opens a menu to prioritize, hide, rename, note or snooze the focused tracked session."
             )
         case .showMonitor:
             .init(
@@ -57,8 +56,7 @@ enum GlobalAction: String, ShortcutAction {
     }
 }
 
-/// Session-list shortcuts, active while the monitor window, the menu-bar popover
-/// or the session menu is the key window (see `ShortcutCenter.keyWindowShortcutContext`).
+/// Session-list shortcuts active when the monitor, popover or session menu is key and has no open editor.
 enum SessionListAction: String, ShortcutAction {
     case activate
     case moveDown
@@ -75,6 +73,7 @@ enum SessionListAction: String, ShortcutAction {
     case toggleAutoNext
     case toggleAutoRestart
     case togglePermissionFirst
+    case snooze
 
     var definition: ShortcutActionDefinition {
         switch self {
@@ -83,7 +82,7 @@ enum SessionListAction: String, ShortcutAction {
         case .moveUp: .init("Move Up", Shortcut("j"))
         case .backburner: .init("Backburner", Shortcut("l"))
         case .sendToBack: .init("Send to Back", Shortcut("o"))
-        case .reactivateSelected: .init("Reactivate Selected", Shortcut("shift+l"))
+        case .reactivateSelected: .init("Reactivate Selected", Shortcut("shift+l"), allowsKeyRepeat: false)
         case .reactivateAll: .init("Reactivate All", Shortcut("h"))
         case .rename: .init("Rename", Shortcut("r"))
         case .editNote: .init("Edit Note", Shortcut("m"))
@@ -93,6 +92,7 @@ enum SessionListAction: String, ShortcutAction {
         case .toggleAutoNext: .init("Auto Next", Shortcut("a"))
         case .toggleAutoRestart: .init("Auto Restart", Shortcut("q"))
         case .togglePermissionFirst: .init("Permission First", Shortcut("p"))
+        case .snooze: .init("Snooze", Shortcut("s"), allowsKeyRepeat: false)
         }
     }
 
@@ -109,7 +109,7 @@ enum SessionListAction: String, ShortcutAction {
         switch self {
         case .activate, .moveDown, .moveUp, .backburner, .sendToBack,
              .reactivateSelected, .reactivateAll, .rename,
-             .editNote,
+             .editNote, .snooze,
              .cycleModeForward, .cycleModeBackward:
             true
         case .toggleBeacon, .toggleAutoNext, .toggleAutoRestart, .togglePermissionFirst:
@@ -140,6 +140,7 @@ enum SessionRowContextAction: CaseIterable {
     case editNote
     case backburner
     case reactivate
+    case snooze
 
     var shortcutAction: SessionListAction {
         switch self {
@@ -147,6 +148,25 @@ enum SessionRowContextAction: CaseIterable {
         case .editNote: .editNote
         case .backburner: .backburner
         case .reactivate: .reactivateSelected
+        case .snooze: .snooze
+        }
+    }
+
+    func isAvailable(for session: Session) -> Bool {
+        switch self {
+        case .backburner: !session.isManuallyBackburnered
+        case .reactivate: session.isManuallyBackburnered || session.isSnoozed
+        case .rename, .editNote, .snooze: true
+        }
+    }
+
+    func label(for session: Session) -> String {
+        switch self {
+        case .rename: "Rename..."
+        case .editNote: "Edit Note…"
+        case .backburner: "Backburner"
+        case .reactivate: "Reactivate"
+        case .snooze: SessionRowAction.snooze.label(for: session)
         }
     }
 }
@@ -193,6 +213,7 @@ extension SessionRowAction {
         case .note: .list(.editNote)
         case .hide: .monitor(.toggleSelectedHidden)
         case .prio: .monitor(.toggleSelectedPrioritized)
+        case .snooze: .list(.snooze)
         }
     }
 

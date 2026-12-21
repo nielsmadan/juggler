@@ -63,8 +63,25 @@ Rename, annotate, and prioritize a single session, then clear its note.
 )
 ```
 
-Reactivate all backburnered sessions, fetch a fresh snapshot, then submit the reversed list
-of row IDs. Juggler applies the list according to the current mode. Run just the GET and
+Set a timed snooze for a row from a fresh snapshot, then explicitly clear it.
+Replace the illustrative timestamp with a future absolute deadline.
+
+```bash
+(
+  set -e
+  set -o pipefail
+  id=$(juggler_api "$sessions_url" | jq -re '.sessions[0].id')
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"snoozedUntil":"2030-01-01T12:00:00.123Z"}' \
+    "$sessions_url/$id" | jq .
+  juggler_api -X PATCH -H 'Content-Type: application/json' \
+    --data-binary '{"snoozedUntil":null}' \
+    "$sessions_url/$id" | jq .
+)
+```
+
+Reactivate all indefinitely backburnered sessions while preserving timed snoozes, then fetch a
+fresh snapshot and submit the reversed list of row IDs. Juggler applies the list according to the current mode. Run just the GET and
 `jq` steps to preview the IDs for a reorder without changing the queue.
 
 ```bash
@@ -98,8 +115,8 @@ Read or update queue mode and monitor control-bar toggles.
 | Method and path | Request | Response (`200`) |
 |---|---|---|
 | `GET /v1/sessions` | No body. | `ScriptSnapshot` |
-| `PATCH /v1/sessions` | `{"ids":[...]}` or `{"all":true}` plus at least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`. | `ScriptSnapshot` |
-| `PATCH /v1/sessions/{id}` | At least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`. | `ScriptSnapshot` |
+| `PATCH /v1/sessions` | `{"ids":[...]}` or `{"all":true}` plus at least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`, `snoozedUntil`. | `ScriptSnapshot` |
+| `PATCH /v1/sessions/{id}` | At least one of `backburnered`, `isHidden`, `isPrioritized`, `customName`, `note`, `snoozedUntil`. | `ScriptSnapshot` |
 | `DELETE /v1/sessions/{id}` | No body. Dismisses one row and hides its bindings from hydration. | `ScriptSnapshot` |
 | `POST /v1/sessions/dismiss` | `{"ids":[...]}` or `{"all":true}`. Dismisses selected rows and hides their bindings from hydration. | `ScriptSnapshot` |
 | `PUT /v1/sessions/order` | `{"ids":[...]}` with every current row ID exactly once, including hidden, working and backburnered rows. An empty array requires an empty queue. | `ScriptSnapshot` |
@@ -112,6 +129,18 @@ For batch `PATCH /v1/sessions` and `POST /v1/sessions/dismiss`, send exactly one
 it unchanged; `null` or whitespace-only text clears `customName` or `note`, while `null` is
 rejected for non-nullable boolean, selector, and mode fields.
 
+Set `snoozedUntil` to a future absolute timestamp, such as `2028-01-01T12:00:00.123Z`,
+using the form `YYYY-MM-DDTHH:mm:ss[.SSS]Z` or an explicit numeric offset
+(`+01:00`). Fractional seconds, when supplied, must contain one to three decimal digits.
+The calendar date must exist, hours are 00–23, and minutes and seconds are 00–59 (including
+the offset's minutes, with offset hours also 00–23). Leap seconds, timezone-less dates,
+numeric JSON dates, higher fractional precision, year 0000 and malformed strings are rejected.
+The normalized UTC timestamp must be between 0001-01-01T00:00:00.000Z and
+9999-12-31T23:59:59.999Z inclusive and strictly later than the batch execution time.
+Snapshots emit UTC timestamps with millisecond precision.
+Set `snoozedUntil` to `null` to clear the deadline. A patch cannot contain both
+`snoozedUntil` and `backburnered`.
+
 A `ScriptSnapshot` returns the top-level `mode` (`fair`, `prio`, `static`, or `grouped`) and
 `sessions` containing all tracked rows, including hidden rows, in the underlying queue order.
 Optional fields are omitted when unavailable.
@@ -120,7 +149,7 @@ Optional fields are omitted when unavailable.
 |---|---|
 | `id` | Opaque UUID for the live row. Use this field in write requests and `{id}` paths. |
 | `agent` | Agent integration identifier, such as `claude-code`. |
-| `state` | `idle`, `permission`, `working`, `compacting`, or `backburner`. |
+| `state` | Effective state: `idle`, `permission`, `working`, `compacting`, or `backburner`. A waiting snoozed conversation reports `backburner`; a busy one reports `working` or `compacting` with its deadline. |
 | `isHidden`, `isPrioritized` | Conversation flags for visibility and priority. |
 | `isFocused` | `true` for the single currently resolved focused row, if any. |
 | `terminalType` | Terminal identifier. The wire values are `iterm2`, `kitty`, `wezterm`, and `ghostty`. |
@@ -130,6 +159,7 @@ Optional fields are omitted when unavailable.
 | `displayName` | Custom name, then tmux session name for tmux rows or tab name for other rows, then project folder. |
 | `customName` | Optional user-set custom name. |
 | `note` | Optional user-set note. |
+| `snoozedUntil` | Optional snooze deadline in UTC with millisecond precision, omitted when no timed snooze is active. |
 | `projectPath` | Project path reported for the session, which can refer to a remote host. |
 | `terminalWindowName`, `terminalTabName` | Optional terminal window and tab names. |
 
@@ -163,11 +193,18 @@ mode, or for busy, backburnered, or hidden rows, it is an idempotent no-op retur
 ## Session updates and lifecycle
 
 - **`backburnered: true`** parks selected rows in any other state, including busy rows, and
-  accounts for elapsed busy time. Re-sending `backburnered: true` on an already backburnered
-  row keeps its original timestamp.
-- **`backburnered: false`** moves selected backburnered rows to `idle` and leaves working rows
-  untouched. With `{"all":true,"backburnered":false}`, Juggler also clears saved backburner
-  choices for conversations with no current row.
+  accounts for elapsed busy time. It replaces a timed snooze with indefinite backburner.
+  Re-sending `backburnered: true` on an indefinitely backburnered row keeps its original
+  timestamp.
+- **`backburnered: false`** moves selected indefinitely backburnered rows to `idle`.
+  With an explicit `ids` selector (or a single-row PATCH), it also clears timed snoozes,
+  restoring each row's latest hook state, including permission or an ongoing busy phase.
+  With `{"all":true,"backburnered":false}`, Juggler clears indefinite backburner choices,
+  including conversations with no current row, and preserves timed snoozes.
+- **`snoozedUntil`** sets or replaces a timed snooze and removes any indefinite backburner.
+  A timestamp with `all:true` applies to currently tracked conversations. Passing `null`
+  clears timed snoozes and restores each row's latest hook state. With `all:true`, this
+  also clears saved snoozes for conversations with no current row.
 - **`isHidden`** and **`isPrioritized`** update conversation visibility and Fair-mode priority
   flags. Changing `isPrioritized` in Fair mode reconciles queue placement without animation.
 - **`customName`** and **`note`** normalize whitespace and newlines (matching the UI editors).
@@ -175,7 +212,7 @@ mode, or for busy, backburnered, or hidden rows, it is an idempotent no-op retur
 - **Dismiss (`DELETE /v1/sessions/{id}` and `POST /v1/sessions/dismiss`)** removes the
   selected rows, credits in-progress busy time, refreshes scripted window groups, and hides
   each row's hooklinesinker bindings from hydration until they report newer activity.
-  Reset Sessions clears tracked rows and saved dispositions.
+  Reset Sessions clears tracked rows and saved dispositions, including offline snoozes.
 
 Juggler applies batches in current queue order. Dispositions, custom names, and notes for a
 known conversation are shared across its tracked rows, so selecting one updates the others.
@@ -185,8 +222,10 @@ transition timestamp and groups writes to the disposition, name, note, hidden-bi
 busy-time stores.
 
 Scripted changes skip transition animations and automatic activation. They preserve terminal
-focus and reconcile the cycling position to its previous row when it is still eligible. Later
-live activity continues to drive the usual updates and can wake a backburnered conversation.
+focus and reconcile the cycling position to its previous row when it is still eligible. Explicit
+timed snooze set/clear is quiet. Later live activity continues to drive the usual updates and can wake a backburnered conversation.
+Live timed expiry can produce ordinary idle/permission notifications and Auto Restart according
+to the resulting eligible queue and settings. See [Snooze handling](session-management.md#snooze-handling).
 The scripting routes only change Juggler's tracking state.
 [Command implementation](../../juggler/Managers/SessionManager.swift)
 
@@ -223,8 +262,9 @@ non-ordering toggles leaves the current order and any running animations intact.
 
 Errors use the shape `{"error":"stale_sessions"}`. Use a fresh GET and recalculate after
 a 409. Juggler validates the entire request against the live rows before applying it as one
-operation. The IDs check membership only. A hook or UI action can change state, mode, or
-order between requests while all IDs remain valid. Juggler uses the state and mode at the
+operation. A future snooze timestamp is validated with the same execution timestamp for the entire
+patch, even when the selection is empty. The IDs check membership only. A hook or UI action can
+change state, mode, or order between requests while all IDs remain valid. Juggler uses the state and mode at the
 time it applies the command. An `all` selection likewise uses the rows present at execution.
 
 The reactivate-then-order example makes two independent writes. If the order conflicts,

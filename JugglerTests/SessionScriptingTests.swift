@@ -135,6 +135,31 @@ struct SessionScriptingTests {
         #expect(rows[4]["layoutPaneID"] == nil)
     }
 
+    @Test func snapshotEncodesSnoozeDeadlineAndOmitsItAfterClear() throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        receive(manager, "pane", state: .permission)
+        let now = Date()
+        let deadline = now + 60
+        let patched = try executeSnapshot(
+            .patchSessions(.all, ScriptSessionPatch(snoozedUntil: .set(deadline))), in: manager
+        )
+        let row = try #require(patched.sessions.first)
+        #expect(row.snoozedUntil == ScriptTimestamp.format(deadline))
+        #expect(row.state == "backburner")
+        let encoded = try JSONEncoder().encode(row)
+        let payload = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(payload["snoozedUntil"] as? String == row.snoozedUntil)
+        let cleared = try executeSnapshot(
+            .patchSessions(.ids([row.id]), ScriptSessionPatch(snoozedUntil: .clear)), in: manager
+        )
+        let restored = try #require(cleared.sessions.first)
+        #expect(restored.state == "permission")
+        let restoredPayload = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as? [String: Any]
+        )
+        #expect(restoredPayload["snoozedUntil"] == nil)
+    }
+
     @Test func scriptIdentityIsFreshAfterDecodingAnEqualSession() throws {
         let row = makeSession("pane")
         let data = try JSONEncoder().encode(row)
@@ -457,7 +482,9 @@ struct SessionScriptingTests {
         try order(["c", b.id, a.id], in: manager)
         #expect(manager.focusedSessionID == "c")
         #expect(manager.currentCyclableSession?.id == "c")
-        #expect(manager.cycleBackToForwardOrigin(now: now + 1)?.id == a.id)
+        let step = try #require(manager.cycleBackUndoStep(now: now + 1))
+        #expect(step.origin.id == a.id)
+        #expect(step.source.id == "c")
     }
 
     @Test func scriptedBackburnerKeepsMonitorSelectionWhenTheFallbackCursorChanges() throws {
@@ -511,7 +538,9 @@ struct SessionScriptingTests {
         let now = Date()
         #expect(manager.cycleForward(now: now)?.id == "c")
         try order([b.id, "c", a.id], in: manager)
-        #expect(manager.cycleBackToForwardOrigin(now: now + 1)?.id == a.id)
+        let step = try #require(manager.cycleBackUndoStep(now: now + 1))
+        #expect(step.origin.id == a.id)
+        #expect(step.source.id == "c")
     }
 
     @Test(arguments: [QueueOrderMode.fair, .prio], [false, true])
@@ -538,7 +567,9 @@ struct SessionScriptingTests {
         if acknowledgesDuringActivation { manager.endActivation(token) }
 
         #expect(manager.cycleForward(now: now + 1)?.id == "next")
-        #expect(manager.cycleBackToForwardOrigin(now: now + 2)?.id == waiting.id)
+        let step = manager.cycleBackUndoStep(now: now + 2)
+        #expect(step?.origin.id == waiting.id)
+        #expect(step?.source.id == "next")
     }
 
     @Test(arguments: [false, true])

@@ -35,12 +35,16 @@ All notification settings are in **Settings > General > Notifications**:
 - Notifications are sent once per state transition, not repeatedly: a session that is already idle
   or waiting for permission does not notify again when its agent reports the same state (for example
   while a subagent keeps working during a permission prompt)
-- Backburnered and hidden sessions do not trigger notifications, even with Show Hidden on
+- Backburnered, snoozed and hidden sessions do not trigger notifications, even with Show Hidden on
+- Live [snooze expiry](cycle-sessions.md#snooze) can send the ordinary idle or permission notification
+  once per eligible conversation in queue order, respecting the corresponding preference and sound setting.
+  Auto-restart can also run if the waiting queue was empty. Startup expiry and explicit clearing are quiet;
+  busy, hidden and offline conversations do not alert.
 - Clicking a notification activates the corresponding session in the terminal (iTerm2, Kitty, or WezTerm)
 - A global hotkey (Shift+Cmd+E by default) jumps to the session from the most recent notification, even after the banner is dismissed
 - Notifications respect macOS Do Not Disturb settings
-- Hiding invalidates banners already created for that row and its Last Notification target. Clicking an old banner
-  cannot activate it, even after Unhide. Removing or replacing the conversation also invalidates its target.
+- Hiding or snoozing invalidates banners already created for that row and its Last Notification target. Clicking an old banner
+  cannot activate it, even after Unhide or clearing/expiring the snooze. Removing or replacing the conversation also invalidates its target.
 
 ## Implementation Notes
 

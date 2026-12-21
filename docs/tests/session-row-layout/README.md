@@ -1,8 +1,9 @@
 # Session row layout VM test
 
-Run this after changes to the session-monitor row, hidden/backburner dispositions, slot preferences,
-or the detail fields hooklinesinker forwards. It checks the real window with fake agent sessions,
-one factor at a time, and records sanitized screenshots. Run only inside a disposable Tart clone.
+Run this after changes to the session-monitor row, hidden/backburner/snooze dispositions, slot preferences,
+snooze interactions, or the detail fields hooklinesinker forwards. It checks the real window with
+fake agent sessions, one factor at a time, and records sanitized screenshots. Run the VM procedure
+only inside a disposable Tart clone. The separately marked Debug app check is for the app owner.
 Never launch, quit, activate, replace or reset the user's host Juggler. Never read/write host Juggler
 preferences, manipulate host LaunchServices registration, or send fixture requests to host port 7483.
 Every app command, preference change, HTTP request and UI action below must target the guest through
@@ -15,6 +16,7 @@ Every app command, preference change, HTTP request and UI action below must targ
 - [Screenshot matrix](#screenshot-matrix)
 - [Hidden-session matrix](#hidden-session-matrix)
 - [Offline backburner fixtures](#offline-backburner-fixtures)
+- [Snooze verification](#snooze-verification)
 - [Sanitize and record](#sanitize-and-record)
 - [Runs](#runs)
 
@@ -265,7 +267,7 @@ each filename is the case id below plus `.png`.
 | `16-stats-on` | `enableStats -bool true` | same as `00` for comparison |
 | `17-static-list-long` | `queueOrderMode -string static`, long slots | `List` row variant (row padding 0) |
 | `18-bottom-trailing-long` | `slots folderPath model gitBranch agentTitle` | long value beside the stats corner |
-| `19-settings` | Settings > General (`cmd-,`) | "Row details" 2 x 2 pickers; read the picker's 17 items; three "Action" slot pickers (Rename, Note, Hide, Prio, None) |
+| `19-settings` | Settings > General (`cmd-,`) | "Row details" 2 x 2 pickers; read the picker's 17 items; three "Action" slot pickers (Rename, Note, Hide, Prio, Snooze, None) |
 | `20-settings-live` | pick Current Tool for Top left in Settings | row updates live; "Replace home path" disabled |
 | `21-tilde` | Folder Path back, enable "Replace home path with ~" | paths show `~/...` |
 | `22-migration` | quit, delete the four slot keys, `monitorShowFolderPath false`, `monitorShowBranch true`, relaunch | slots migrate to Git Branch / Model / None / Effort, once |
@@ -442,6 +444,85 @@ PreInvocation: it wakes; a row shelved while working must remain shelved. Its no
 snapshot, so do not call that offline-hydration coverage. The strictly newer timestamp, unknown binding,
 malformed/missing/negative count and Antigravity snapshot permutations are pinned by the guest unit suite;
 mark them not exercised manually unless a recorded guest-only snapshot fixture supplies those exact inputs.
+
+## Snooze verification
+
+Run after changes to the snooze editor, keyboard dispatch, deadline presentation, disposition
+or scheduling. For the full matrix, use the same disposable guest and fixtures above.
+Confirm the shortcuts in Settings (defaults below). If S already has a custom binding, assign
+Snooze an available shortcut or use its visible action and record that binding. Start with one idle row such as
+`claude-bare`, one permission row and one busy row. Use the guest-only live transitions
+in the [Hidden-session matrix](#hidden-session-matrix) for deterministic work/permission/Stop
+events. Use unchanged ingest-backed rows for relaunch checks, keeping their fake processes
+alive. Enable Show Hidden when checking hidden rows.
+
+### Focused Debug app check
+
+The app owner can run these steps themselves using the Debug app and their own tracked
+terminal sessions. The guest fixture commands, reset/relaunch helpers and preference
+scripts above remain guest-only. Choose expendable idle and busy conversations, note any
+settings changed for the check and restore them when finished. Use actual prompts and
+completion for work transitions. Start with Go to Next on Backburner and automatic activation
+off so terminal focus is easy to observe. Allow each hook update to arrive before proceeding.
+
+1. Focus a tracked idle terminal and press `⇧⌘M`, then `S`. Hold S briefly on the initial
+   action: one editor opens, with native text-field focus, empty input and no stray repeated
+   characters. Presets are 15 minutes, 1 hour, 4 hours, tomorrow at 9am and 1 week.
+   Navigate suggestions using Up/Down; the concrete local date, time and offset preview
+   matches the selected choice. Press Return or click a suggestion to snooze.
+   The waiting row moves to Backburner, with clock/deadline visible, and cycling skips it.
+2. Open that session's menu again with `⇧⌘M`, then `S`. The current deadline appears and
+   the exact text `Clear snooze` is fully selected. Bare Return clears, restoring its actual
+   state without attention or focus advance. Snooze again for `15m`, reopen and type `2h`
+   directly; typing replaces the selection, Return saves the new preview. Reopen, type a
+   different deadline, then Escape or Back; the saved deadline stays unchanged. Repeat
+   with Control-C, which closes the panel without saving.
+3. In the monitor select an idle row, press S, type `tom` and choose a completion.
+   Reopen with S, verify selection and clear via Return. In Settings > General,
+   assign Snooze to a row action slot, then click the clock action on a different row.
+   Repeat the S path in the menu bar popover, then right-click another row and choose
+   Snooze… or Edit snooze…. Check the editor targets the selected or clicked row as
+   appropriate, including after selection changes, and saving preserves terminal focus.
+   The same empty/prefilled editor and Cancel/Escape behavior apply to both surfaces.
+4. In Settings > General > Backburner, enable Clear snooze when session starts working
+   (default on). Snooze an idle session, activate it explicitly and send a fresh prompt;
+   the deadline clears when work starts. Disable the setting, snooze it again, send
+   work and wait for completion: clock/deadline remains visible in Working and returns
+   to Backburner after completion. Let a short snooze (`1m`) run out on a waiting row
+   and check normal eligibility and removal of the clock. Repeat while work continues;
+   expiry removes the clock without interrupting the busy phase. Restore settings
+   and clear remaining test snoozes.
+
+### Full native and lifecycle matrix
+
+Repeat the relevant steps above and below inside the disposable VM. Use a fresh deadline
+long enough for editor checks and a short deadline for expiry. Each editor/state change
+should settle within 30 seconds; let natural expiry run up to 30 seconds beyond the
+previewed deadline. For sleep and relaunch, allow up to 60 seconds for hydration or
+reconciliation after the guest is responsive. If a deadline passes during setup,
+repeat with a longer one and record the changed setup. Treat undeliverable notification
+baselines and unavailable guest input methods or sleep controls as blocked checks.
+
+| Id | Steps | Expected evidence |
+|---|---|---|
+| S00 focus and repeat | Repeat Debug steps 1–3 on panel, monitor and popover; hold S at opening, reopen repeatedly, and deliver an incidental hook update while entering a date | One editor per press, correct target, native focus and exact initial selection once, no unexpected inserted S, draft/selection preserved through live updates |
+| S01 editing and composition | In each editor use Shift-arrow selection, Option-arrow word movement, copy/paste, Cmd-A, delete and undo; switch to an IME input source and compose marked text, using arrows and Return/Escape during composition. Finish composition, replace with `1h 30m`, use Tab/Shift-Tab and Return or the footer button | Normal editing commands and IME candidate actions work without committing snooze or triggering row navigation; after composition, bare arrows and Return choose/commit from the field. Tab traverses controls and Cancel/Back remains reachable. Escape outside composition cancels, without changing the saved deadline |
+| S02 resolution | Try `2`, `2 h`, `next m`, `a week`, `tomorrow at 14:30`, a future ISO date, and a future locale-formatted date, optionally with time. On a snoozed row try `0m`, `-1h`, `2020-01-01`, `2099-02-30`, arbitrary invalid text and a valid `1m` preview left open until past | Suggestions and labels resolve to concrete local dates, date-only at 09:00. Valid preview matches the saved deadline. Invalid/past input cannot save or fall back to Clear; an elapsed suggestion is refused with feedback. Correcting input recovers |
+| S03 focus policy | Enable Go to Next on Backburner with another idle row available. Snooze the focused terminal through its global panel, then edit/clear through the monitor. Repeat with setting off | Global set advances only with option enabled and original conversation still focused. Clear and list edits are quiet. Explicit activation of snoozed row still works |
+| S04 presentation | Compare waiting and busy snoozed rows with unsnoozed equivalents in Fair/Prio and Static/Grouped, narrowest monitor size and popover, with long titles/details, stats, Hide and Prio markers and SSH actions where available. Open panel on shortest usable guest display. Enable VoiceOver and navigate with arrows, Tab and VoiceOver controls | State badge and actions remain accessible with no overlap; compact clock/deadline and full accessible/help deadline remain available even while busy. Suggestions scroll, footer fits; VoiceOver identifies Snooze until, selected suggestion including date/time, Clear snooze, Cancel/Back and visible deadline. Arrow selection is announced |
+| S05 new work | Repeat Debug step 4, including permission-to-working, snooze set while busy, subsequent tool activity in the same turn, and later fresh prompt. Use both preference values | Enabled clears on new work, not repeated activity in the same turn; disabled retains deadline through real work, compacting and permission/idle, with correct badge and stats |
+| S06 explicit disposition | Set one indefinite Backburner and one timed snooze, including a busy timed row in a repeat. Press monitor H (Reactivate All); repeat using global `⇧⌘H`. Select timed row and press `⇧L` or context Reactivate; re-snooze and use L to backburner | All clears indefinite only. Selected clears timed and restores actual phase, including busy. Manual Backburner replaces timed choice with indefinite and removes deadline |
+| S07 expiry and attention | Set short deadlines on idle, permission and busy rows; leave monitor/popover closed. With notifications enabled and a working tracked terminal focused, enable Auto-restart and ensure eligible queue empty before a visible waiting expiry. Repeat with another eligible row already present and with the expiring row hidden; mark one expiring row Prio | Waiting expiry restores normal queue placement and flags; idle/permission notification follows respective preference, and Auto-restart follows ordinary empty-queue/focus rules. Busy/hidden expiry is quiet. Show Hidden does not make hidden rows eligible. No duplicate reminders. Disable prefs and repeat to check suppressed attention |
+| S08 relaunch | Snooze two unchanged ingest-backed idle rows for different future times (e.g. 1m and 15m), quit guest Juggler before the short one is due, and reopen after it passes while the other is still future. Keep processes running and confirm restore enabled | Short snooze disappears quietly on startup; future snooze persists with same deadline, later expires normally without needing an open view. No indefinite backburner created |
+| S09 wake and clock | Snooze a waiting and a busy row for 1m; put the guest to sleep across deadline, then wake (if supported). Repeat in guest with a backward clock adjustment before deadline followed by a forward adjustment past it. Record actual pre/post wall times; restore automatic time/date in guest | Wake/forward change reconcile due snoozes once, using current actual phase. Backward change keeps future deadlines scheduled until due. Normal attention only for eligible live waiting expiry |
+
+For S07–S09, consider absolute deadline previews against the guest's clock and notification
+preferences/permissions. Keep automatic activation disabled for unrelated cases. Do not adjust
+the host clock for S09; use the guest's Date & Time settings only if the disposable clone supports
+the experiment. Internal timer callback races, identity replacement, replay and migration,
+and exact persistence batching are covered by hostless tests; the manual matrix verifies
+observable native behavior. Record observed results separately using the existing evidence
+procedure below; note which keyboard/input/notification/lifecycle paths could actually be tested.
 
 ## Sanitize and record
 

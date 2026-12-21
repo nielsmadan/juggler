@@ -364,6 +364,79 @@ struct ScriptingAPITests {
         }
     }
 
+    @Test(arguments: [
+        "2028-02-29T13:02:03.456+01:00",
+        "2028-02-29T12:02:03.456Z",
+        "2028-02-29T07:02:03.456-05:00"
+    ])
+    func parsesOffsetDeadlineAndRoundTripsMilliseconds(_ timestamp: String) throws {
+        var parser = ScriptingAPI.Parser()
+        let command = try parser.receive(
+            Self.jsonRequest(#"{"all":true,"snoozedUntil":"\#(timestamp)"}"#), isComplete: true
+        )
+        guard case let .patchSessions(.all, patch) = command, case let .set(date) = patch.snoozedUntil else {
+            Issue.record("Expected deadline patch")
+            return
+        }
+        #expect(ScriptTimestamp.format(date) == "2028-02-29T12:02:03.456Z")
+        #expect(ScriptTimestamp.parse(ScriptTimestamp.format(date)) == date)
+    }
+
+    @Test(arguments: [
+        ("2028-01-01T00:00:00Z", 0.0),
+        ("2028-01-01T00:00:00.1Z", 0.1),
+        ("2028-01-01T00:00:00.12Z", 0.12),
+        ("2028-01-01T00:00:00.123Z", 0.123)
+    ])
+    func parsesSupportedFractions(_ timestamp: String, seconds: TimeInterval) throws {
+        let date = try #require(ScriptTimestamp.parse(timestamp))
+        let midnight = Date(timeIntervalSince1970: 1_830_297_600)
+        #expect(abs(date.timeIntervalSince(midnight) - seconds) < 0.000001)
+    }
+
+    @Test func acceptsUpperBoundaryAfterApplyingOffset() throws {
+        let date = try #require(ScriptTimestamp.parse("9999-12-31T22:59:59.999-01:00"))
+        #expect(ScriptTimestamp.format(date) == "9999-12-31T23:59:59.999Z")
+    }
+
+    @Test(arguments: [
+        "0001-01-01T00:00:00.000Z",
+        "1500-01-01T00:00:00.123Z",
+        "9999-12-31T23:59:59.999Z"
+    ])
+    func preservesWirePrecisionAcrossTheSupportedYearRange(timestamp: String) throws {
+        let date = try #require(ScriptTimestamp.parse(timestamp))
+        #expect(ScriptTimestamp.format(date) == timestamp)
+        #expect(ScriptTimestamp.parse(ScriptTimestamp.format(date)) == date)
+    }
+
+    @Test(arguments: [
+        "2027-02-29T12:00:00Z", "2028-04-31T12:00:00Z", "2028-01-01T24:00:00Z",
+        "2028-01-01T12:60:00Z", "2028-01-01T12:00:60Z", "2028-01-01T12:00:00",
+        "2028-01-01T12:00:00+24:00", "2028-01-01T12:00:00+01:60",
+        "2028-01-01T12:00:00.Z", "2028-01-01T12:00:00Z ", "NaN",
+        "2028-01-01T00:00:00.1234Z", "2028-01-01T00:00:00.123456789012Z",
+        "9999-12-31T23:59:59.999-01:00", "0001-01-01T00:00:00.000+01:00"
+    ])
+    func rejectsInvalidDeadlineComponents(_ timestamp: String) throws {
+        var parser = ScriptingAPI.Parser()
+        #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+            try parser.receive(Self.jsonRequest(#"{"all":true,"snoozedUntil":"\#(timestamp)"}"#), isComplete: true)
+        }
+    }
+
+    @Test(arguments: [
+        #"{"snoozedUntil":42}"#, #"{"snoozedUntil":true}"#,
+        #"{"snoozedUntil":null,"backburnered":false}"#,
+        #"{"snoozedUntil":null,"snoozedUntil":null}"#
+    ])
+    func rejectsInvalidSnoozePatchShape(_ body: String) throws {
+        var parser = ScriptingAPI.Parser()
+        #expect(throws: ScriptingAPI.Failure.invalidRequest) {
+            try parser.receive(Self.jsonRequest(body, path: "/v1/sessions/\(UUID())"), isComplete: true)
+        }
+    }
+
     private static func jsonRequest(
         _ body: String, path: String = "/v1/sessions", method: String = "PATCH"
     ) -> Data {

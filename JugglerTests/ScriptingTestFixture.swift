@@ -10,6 +10,7 @@ enum ScriptingTestFixture {
         let terminalSessionID: String
         let agent: String
         let state: String
+        let snoozedUntil: String?
         let isHidden: Bool
         let isPrioritized: Bool
         let isFocused: Bool
@@ -23,6 +24,7 @@ enum ScriptingTestFixture {
             terminalSessionID = try container.decode(String.self, forKey: .terminalSessionID)
             agent = try container.decode(String.self, forKey: .agent)
             state = try container.decode(String.self, forKey: .state)
+            snoozedUntil = try container.decodeIfPresent(String.self, forKey: .snoozedUntil)
             isHidden = try container.decode(Bool.self, forKey: .isHidden)
             isPrioritized = try container.decode(Bool.self, forKey: .isPrioritized)
             isFocused = try container.decode(Bool.self, forKey: .isFocused)
@@ -33,7 +35,7 @@ enum ScriptingTestFixture {
 
         private enum CodingKeys: String, CodingKey {
             case id, terminalSessionID, agent, state, isHidden, isPrioritized, isFocused
-            case displayName, customName, note
+            case displayName, customName, note, snoozedUntil
         }
     }
 

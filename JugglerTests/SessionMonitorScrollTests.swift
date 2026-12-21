@@ -133,7 +133,7 @@ struct SessionMonitorScrollTests {
         let bridge = SessionActivatorMockBridge()
         let hotkeys = await makeHotkeys(for: manager, bridge: bridge)
         await hotkeys.handleCycleForward(wasTerminalFrontmost: true)
-        manager.updateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
+        manager.testUpdateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
 
         await hotkeys.handleCycleBackward(wasTerminalFrontmost: true)
 

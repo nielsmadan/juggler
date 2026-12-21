@@ -126,8 +126,13 @@ struct MenuBarView: View {
             }
         }
         .frame(width: 280)
-        .background(WindowAccessor { controller.ownWindow = $0 })
-        .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext, isActive: isPopoverKey) { action, _ in
+        .background(WindowAccessor { window in
+            controller.ownWindow = window
+            isPopoverKey = window?.isKeyWindow == true
+        })
+        .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext,
+                                  isActive: isPopoverKey && controller.acceptsShortcuts) { action, _ in
+            guard acceptsShortcuts else { return }
             handleSessionListAction(action)
         }
         .shortcutHintHUD(
@@ -137,10 +142,12 @@ struct MenuBarView: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.downArrow) {
+            guard acceptsShortcuts else { return .ignored }
             controller.moveSelection(by: 1, in: sessionManager.listedSessions)
             return .handled
         }
         .onKeyPress(.upArrow) {
+            guard acceptsShortcuts else { return .ignored }
             controller.moveSelection(by: -1, in: sessionManager.listedSessions)
             return .handled
         }
@@ -161,6 +168,10 @@ struct MenuBarView: View {
                 },
                 onCancel: { controller.sessionToEditNote = nil }
             )
+        }
+        .sheet(item: $controller.sessionToSnooze) { editor in
+            SessionListSnoozeSheet(controller: controller, presentation: editor, titleMode: titleMode)
+                .environment(sessionManager)
         }
         .onChange(of: sessionManager.listedSessions) { _, newSessions in
             controller.syncSelection(sessions: newSessions)
@@ -191,6 +202,10 @@ struct MenuBarView: View {
         }
     }
 
+    private var acceptsShortcuts: Bool {
+        isPopoverKey && controller.ownWindow?.isKeyWindow == true && controller.acceptsShortcuts
+    }
+
     private func scrollToSelection(_ proxy: ScrollViewProxy) {
         if let id = controller.selectedSessionID { proxy.scrollTo(id) }
     }
@@ -199,8 +214,7 @@ struct MenuBarView: View {
         QueueOrderMode(rawValue: queueOrderMode)?.supportsPermissionPriority == true
     }
 
-    /// Dispatch a session-list shortcut while the popover is key. The popover has no control-bar
-    /// buttons to reflect toggled settings, so each toggle confirms via `showToggleBeacon`.
+    /// The popover confirms toggles via `showToggleBeacon` because it has no control-bar buttons.
     private func handleSessionListAction(_ action: SessionListAction) {
         switch action {
         case .activate: activateSelected()
@@ -210,7 +224,7 @@ struct MenuBarView: View {
         case .sendToBack: controller.sendToBackSelected(sessionManager: sessionManager)
         case .reactivateSelected: controller.reactivateSelected(sessionManager: sessionManager)
         case .reactivateAll: controller.reactivateAll(sessionManager: sessionManager)
-        case .rename, .editNote: handleEditorAction(action)
+        case .rename, .editNote, .snooze: handleEditorAction(action)
         case .cycleModeForward: queueOrderMode = controller.cycleMode(forward: true, currentMode: queueOrderMode)
         case .cycleModeBackward: queueOrderMode = controller.cycleMode(forward: false, currentMode: queueOrderMode)
         case .toggleBeacon:
@@ -236,6 +250,7 @@ struct MenuBarView: View {
         switch action {
         case .rename: controller.renameSelected(sessions: sessionManager.listedSessions)
         case .editNote: controller.editNoteSelected(sessions: sessionManager.listedSessions)
+        case .snooze: controller.snoozeSelected(sessionManager: sessionManager)
         default: assertionFailure("Unexpected editor action")
         }
     }

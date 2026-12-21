@@ -140,7 +140,7 @@ struct SessionListControllerTests {
         #expect(controller.selectedSessionID == nil)
     }
 
-    // MARK: - cycleMode Tests
+    // MARK: - Session Editing Tests
 
     @Test func editNoteSelected_validSelectionSetsTarget() {
         let controller = SessionListController()
@@ -157,6 +157,241 @@ struct SessionListControllerTests {
         controller.editNoteSelected(sessions: [makeSession("s1")])
         #expect(controller.sessionToEditNote == nil)
     }
+
+    @Test @MainActor func snoozeSelectedKeepsTheCapturedConversationThroughSelectionChanges() throws {
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        manager.testSetSessions([makeSession("first"), makeSession("second")])
+        controller.setSelection(toSessionID: "second", sessionManager: manager)
+
+        controller.snoozeSelected(sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(editor.target.id == "second")
+        #expect(!controller.acceptsShortcuts)
+        controller.setSelection(toSessionID: "first", sessionManager: manager)
+        editor.draft.updateText("15m", now: now)
+        let choice = try #require(editor.draft.choiceForSubmission(now: now + 5))
+
+        #expect(controller.saveSnooze(choice, for: editor, now: now + 5, sessionManager: manager) == .saved)
+        #expect(controller.sessionToSnooze == nil)
+        #expect(controller.acceptsShortcuts)
+        #expect(!editor.isActive)
+        #expect(manager.sessions.first { $0.id == "first" }?.state == .idle)
+        #expect(manager.sessions.first { $0.id == "second" }?.snoozedUntil == now + 900)
+    }
+
+    @Test @MainActor func clickedMonitorActionUsesClickedRowRatherThanSelection() throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let sessions = [makeSession("selected"), makeSession("clicked")]
+        manager.testSetSessions(sessions)
+        controller.setSelection(toSessionID: "selected", sessionManager: manager)
+
+        controller.editSnooze(for: sessions[1], sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(editor.target.id == "clicked")
+        #expect(controller.selectedSessionID == "selected")
+        controller.cancelSnooze(editor)
+        #expect(controller.acceptsShortcuts)
+        #expect(manager.sessions.map(\.state) == [.idle, .idle])
+    }
+
+    @Test @MainActor func popoverContextSnoozeUsesClickedRowAndCannotBeRetargetedMidEdit() throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let sessions = [makeSession("selected"), makeSession("clicked")]
+        manager.testSetSessions(sessions)
+        controller.setSelection(toSessionID: "selected", sessionManager: manager)
+
+        #expect(controller.performContextAction(.snooze, on: sessions[1], sessionManager: manager) == .snooze)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(controller.selectedSessionID == "clicked")
+        #expect(editor.target.id == "clicked")
+        controller.editSnooze(for: sessions[0], sessionManager: manager)
+        #expect(controller.sessionToSnooze === editor)
+        controller.cancelSnooze(editor)
+        #expect(controller.sessionToSnooze == nil)
+    }
+
+    @Test @MainActor func staleContextActionsFollowRelocation() async throws {
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let manager = TestFixtures.isolatedSessionManager()
+        let controller = SessionListController()
+        let server = HookServer(sessionManager: manager, terminalBridgeRegistry: TerminalBridgeRegistry())
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", sessionID: "original", terminalSessionID: "pane"
+        ))
+        let original = try #require(manager.sessions.first)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", observedAt: "2026-09-04T12:00:01Z",
+            sessionID: "original", terminalSessionID: "moved"
+        ))
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "replacement", agent: "codex", observedAt: "2026-09-04T12:00:02Z",
+            sessionID: "replacement", terminalSessionID: "pane"
+        ))
+        let replacement = try #require(manager.sessions.first { $0.id == "pane" })
+        #expect(manager.setSessionSnooze(for: original, until: now + 3600, now: now))
+        #expect(manager.setSessionSnooze(for: replacement, until: now + 7200, now: now))
+
+        #expect(controller.performContextAction(.snooze, on: original, sessionManager: manager) == .snooze)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(editor.target.id == "moved")
+        controller.cancelSnooze(editor)
+        #expect(controller.selectedSessionID == "moved")
+        #expect(controller
+            .performContextAction(.reactivate, on: original, sessionManager: manager) == .reactivateSelected)
+        #expect(manager.sessions.first { $0.id == "moved" }?.state == .idle)
+        #expect(controller.performContextAction(.backburner, on: original, sessionManager: manager) == .backburner)
+        #expect(manager.sessions.first { $0.id == "moved" }?.isManuallyBackburnered == true)
+        #expect(manager.sessions.first { $0.id == "pane" }?.snoozedUntil == now + 7200)
+        await server.stop()
+    }
+
+    @Test @MainActor func unavailableContextActionsDoNotTargetReplacement() {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let original = makeSession("pane", agentSessionID: "original")
+        let replacement = makeSession("pane", agentSessionID: "replacement")
+        let selected = makeSession("selected")
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        manager.testSetSessions([replacement, selected])
+        controller.setSelection(toSessionID: selected.id, sessionManager: manager)
+        #expect(manager.setSessionSnooze(for: replacement, until: now + 7200, now: now))
+        for action in [SessionRowContextAction.reactivate, .backburner, .snooze] {
+            #expect(controller.performContextAction(action, on: original, sessionManager: manager) == nil)
+        }
+        #expect(controller.selectedSessionID == selected.id)
+        #expect(manager.sessions.first { $0.id == "pane" }?.snoozedUntil == now + 7200)
+        #expect(controller.sessionToSnooze == nil)
+    }
+
+    @Test(arguments: [SessionState.working, .compacting])
+    @MainActor func staleReactivateAfterExpiryLeavesBusyRowAndSelectionIntact(state: SessionState) throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        manager.addOrUpdateSession(agentSessionID: "busy", terminalSessionID: "busy", projectPath: "/test",
+                                   state: state, now: now)
+        manager.addOrUpdateSession(agentSessionID: "selected", terminalSessionID: "selected", projectPath: "/test",
+                                   state: .idle, now: now)
+        let busy = try #require(manager.sessions.first { $0.id == "busy" })
+        #expect(manager.setSessionSnooze(for: busy, until: now + 60, now: now))
+        let captured = try #require(manager.sessions.first { $0.id == "busy" })
+        controller.setSelection(toSessionID: "selected", sessionManager: manager)
+        #expect(SessionRowContextAction.reactivate.isAvailable(for: captured))
+
+        manager.expireSnoozes(now: now + 60)
+        #expect(controller.performContextAction(.reactivate, on: captured, sessionManager: manager) == nil)
+        #expect(controller.selectedSessionID == "selected")
+        let current = try #require(manager.sessions.first { $0.id == "busy" })
+        #expect(current.state == state)
+        #expect(current.lastBecameWorking == now)
+        #expect(current.busyTimeToday == 0)
+
+        manager.backburnerSession(terminalSessionID: current.id, now: now + 61)
+        let manual = try #require(manager.sessions.first { $0.id == "busy" })
+        #expect(controller
+            .performContextAction(.reactivate, on: manual, sessionManager: manager) == .reactivateSelected)
+        #expect(controller.selectedSessionID == "busy")
+        #expect(manager.sessions.first { $0.id == "busy" }?.state == .idle)
+    }
+
+    @Test @MainActor func openEditorDisplaysCurrentPersistedDeadlineWithoutChangingDraft() throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let target = makeSession("pane")
+        manager.testSetSessions([target])
+        #expect(manager.setSessionSnooze(for: target, until: now + 900, now: now))
+        controller.editSnooze(for: target, sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(editor.currentDeadline(sessionManager: manager) == now + 900)
+        #expect(editor.draft.text == "Clear snooze")
+        editor.draft.updateText("2h", now: now)
+        #expect(manager.setSessionSnooze(for: target, until: now + 1800, now: now))
+        #expect(editor.currentDeadline(sessionManager: manager) == now + 1800)
+        manager.testSetSessions([makeSession("pane", agentSessionID: "replacement")])
+        #expect(editor.currentDeadline(sessionManager: manager) == now + 1800)
+        manager.expireSnoozes(now: now + 1800)
+        #expect(editor.currentDeadline(sessionManager: manager) == nil)
+        #expect(editor.draft.text == "2h")
+        #expect(editor.draft.selected?.choice == .until(now + 7200))
+    }
+
+    @Test @MainActor func canceledOrResetSnoozeSheetCannotSave() throws {
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let target = makeSession("pane")
+        manager.testSetSessions([target])
+
+        controller.editSnooze(for: target, sessionManager: manager)
+        let canceled = try #require(controller.sessionToSnooze)
+        controller.cancelSnooze(canceled)
+        controller.editSnooze(for: target, sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(controller
+            .saveSnooze(.until(now + 60), for: canceled, now: now, sessionManager: manager) == .unavailable)
+        #expect(controller.sessionToSnooze === editor)
+        manager.completeSessionReset(now: now)
+        manager.testSetSessions([makeSession("pane")])
+
+        #expect(controller.saveSnooze(.until(now + 60), for: editor, now: now, sessionManager: manager) == .unavailable)
+        #expect(controller.acceptsShortcuts)
+        #expect(manager.sessions[0].state == .idle)
+        #expect(manager.dispositionStore.dispositions.isEmpty)
+    }
+
+    @Test @MainActor func clearingAnExpiredEditorDeadlineIsIdempotent() throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let target = makeSession("pane", state: .permission)
+        manager.testSetSessions([target])
+        #expect(manager.setSessionSnooze(for: target, until: now + 60, now: now))
+        controller.editSnooze(for: target, sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        manager.expireSnoozes(now: now + 60)
+        let choice = try #require(editor.draft.choiceForSubmission(now: now + 61))
+        let before = manager.sessions
+
+        #expect(choice == .clear)
+        #expect(controller.saveSnooze(choice, for: editor, now: now + 61, sessionManager: manager) == .saved)
+        #expect(controller.acceptsShortcuts)
+        #expect(manager.sessions == before)
+        #expect(manager.dispositionStore.disposition(for: target.agentSessionIdentity) == .empty)
+    }
+
+    @Test @MainActor func listSnoozeEditingAndExplicitActionsPreserveBusyState() throws {
+        let controller = SessionListController()
+        let manager = TestFixtures.isolatedSessionManager()
+        let now = TestFixtures.date("2026-12-20T12:00:00Z")
+        let busy = makeSession("busy", state: .working)
+        manager.testSetSessions([busy])
+        #expect(manager.setSessionSnooze(for: busy, until: now + 3600, now: now))
+        controller.setSelection(toSessionID: busy.id, sessionManager: manager)
+
+        controller.snoozeSelected(sessionManager: manager)
+        let editor = try #require(controller.sessionToSnooze)
+        #expect(editor.draft.text == "Clear snooze")
+        #expect(controller.saveSnooze(.clear, for: editor, now: now + 1, sessionManager: manager) == .saved)
+        #expect(manager.sessions[0].state == .working)
+        #expect(manager.sessions[0].snoozedUntil == nil)
+
+        #expect(manager.setSessionSnooze(for: manager.sessions[0], until: now + 3600, now: now + 2))
+        controller.reactivateSelected(sessionManager: manager)
+        #expect(manager.sessions[0].state == .working)
+        #expect(manager.sessions[0].snoozedUntil == nil)
+
+        #expect(manager.setSessionSnooze(for: manager.sessions[0], until: now + 3600, now: now + 3))
+        controller.backburnerSelected(sessionManager: manager)
+        #expect(manager.sessions[0].isManuallyBackburnered)
+        #expect(manager.sessions[0].snoozedUntil == nil)
+    }
+
+    // MARK: - cycleMode Tests
 
     @Test func cycleMode_forward_fairToPrio() {
         let controller = SessionListController()

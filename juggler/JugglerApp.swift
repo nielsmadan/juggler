@@ -30,6 +30,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        SessionManager.shared.stopSnoozeScheduling()
         SessionManager.shared.commitInProgressBusyTime()
         Task {
             async let stopScripting: Void = ScriptingServer.shared.stop()
@@ -93,6 +94,7 @@ struct JugglerApp: App {
             "notifyOnPermission": true,
             "playSound": false,
             "goToNextOnBackburner": true,
+            AppStorageKeys.clearSnoozeOnBusy: true,
             AppStorageKeys.autoAdvanceOnBusy: false,
             AppStorageKeys.autoRestartOnIdle: false,
             AppStorageKeys.prioritizePermissionSessions: false,
@@ -118,6 +120,7 @@ struct JugglerApp: App {
 
         NotificationManager.shared.start()
         NotificationManager.shared.requestPermission()
+        SessionManager.shared.startSnoozeScheduling(notificationManager: .shared)
 
         Task { await startScriptingServer() }
         Task {
@@ -127,7 +130,7 @@ struct JugglerApp: App {
 
             await registerStatusConsumer()
             try? await HookServer.shared.start()
-            await hydrateRunningSessions()
+            await hydrateAndFinishSnoozeStartup()
             await ScriptingServer.shared.markReady()
             // Only start bridges if onboarding is complete (avoids early permission prompt)
             if UserDefaults.standard.bool(forKey: AppStorageKeys.hasCompletedOnboarding) {
@@ -208,6 +211,12 @@ private func registerStatusConsumer() async {
             logWarning(.hooks, "Failed to register hooklinesinker consumer: \(result.failureMessage)")
         }
     }
+}
+
+private func hydrateAndFinishSnoozeStartup() async {
+    await hydrateRunningSessions()
+    await HookServer.shared.waitForStartupReconciliations()
+    SessionManager.shared.finishSnoozeStartup()
 }
 
 /// Replays sessions that were already running before launch. Always called — even on failure —

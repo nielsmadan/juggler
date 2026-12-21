@@ -12,6 +12,7 @@ actor SessionActivatorMockBridge: TerminalBridge {
         case sessionNotFound
         case fails
         case suspends
+        case suspendsOnce
         case suspendsThenFails
         case suspendsThenNotFound
         case commandFailsWithLookup
@@ -47,7 +48,8 @@ actor SessionActivatorMockBridge: TerminalBridge {
             throw SessionActivatorMockError.failed
         case .commandFailsWithLookup:
             throw TerminalBridgeError.commandFailed("Temporary command failure")
-        case .suspends, .suspendsThenFails, .suspendsThenNotFound:
+        case .suspends, .suspendsOnce, .suspendsThenFails, .suspendsThenNotFound:
+            if behaviors[sessionID] == .suspendsOnce, activationCalls.filter({ $0 == sessionID }).count > 1 { return }
             await withTaskCancellationHandler {
                 guard !Task.isCancelled else { return }
                 await withCheckedContinuation { continuation in
@@ -107,6 +109,206 @@ private struct PresentedActivationBeacon: Equatable {
 @Suite(.serialized)
 @MainActor
 struct SessionActivatorTests {
+    private enum SnoozePolicy: CaseIterable {
+        case cycle
+        case undo
+        case notification
+        case explicit
+    }
+
+    @Test(arguments: SnoozePolicy.allCases, [false, true])
+    private func snoozingDuringBridgeInvalidatesDeferredActivation(policyKind: SnoozePolicy,
+                                                                   clears: Bool) async throws {
+        let restore = preserveDefaults(AppStorageKeys.highlightOnHotkey)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
+        let manager = TestFixtures.isolatedSessionManager()
+        let target = makeSession("target", state: policyKind == .undo ? .working : .idle)
+        let source = makeSession("source")
+        manager.testSetSessions([target, source])
+        let bridge = SessionActivatorMockBridge(behaviors: [target.id: .suspends])
+        let registry = TerminalBridgeRegistry()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let policy: SessionActivationPolicy = switch policyKind {
+        case .cycle: .cycleEligible
+        case .undo: .cycleUndo(source: source.snoozeNavigationContext)
+        case .notification: try .notification(#require(manager.makeNotificationTarget(sessionID: target.id)))
+        case .explicit: .explicit
+        }
+        let task = Task {
+            await activator.activate(session: target, trigger: .hotkey, policy: policy, presentation: .failureOnly)
+        }
+        await bridge.waitUntilActivationStarts(target.id)
+        let now = Date()
+        #expect(manager.setSessionSnooze(for: target, until: now + 60, now: now))
+        if clears {
+            #expect(manager.setSessionSnooze(for: target, until: nil, now: now))
+        }
+        await bridge.completeActivation(target.id)
+        let outcome = await task.value
+
+        if policyKind == .explicit {
+            guard case .activated = outcome else {
+                Issue.record("Explicit activation should survive snoozing")
+                return
+            }
+            #expect(await bridge.recordedHighlightCalls() == [target.id])
+        } else {
+            guard case .unavailable = outcome else {
+                Issue.record("Snoozing should invalidate activation")
+                return
+            }
+            #expect(await bridge.recordedHighlightCalls().isEmpty)
+        }
+        #expect(manager.activationTarget == nil)
+        #expect(await bridge.recordedActivationCalls() == [target.id])
+    }
+
+    @Test(arguments: [true, false])
+    func queuedNotificationOrUndoCannotOutliveSnoozeRoundTrip(notification: Bool) async throws {
+        let manager = TestFixtures.isolatedSessionManager()
+        let blocker = makeSession("blocker", state: .working)
+        let source = makeSession("source")
+        let target = makeSession("target", state: notification ? .idle : .working)
+        manager.testSetSessions([blocker, source, target])
+        let bridge = SessionActivatorMockBridge(behaviors: [blocker.id: .suspends])
+        let registry = TerminalBridgeRegistry()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let policy: SessionActivationPolicy = if notification {
+            try .notification(#require(manager.makeNotificationTarget(sessionID: target.id)))
+        } else {
+            .cycleUndo(source: source.snoozeNavigationContext)
+        }
+        let blocking = Task { await activator.activate(session: blocker, trigger: .guiSelect, policy: .explicit) }
+        await bridge.waitUntilActivationStarts(blocker.id)
+        let queued = Task {
+            await activator.activate(
+                session: target, trigger: .hotkey, policy: policy, presentation: .failureOnly
+            )
+        }
+        for _ in 0 ..< 1000 where activator.queuedActivationCount == 0 { await Task.yield() }
+        #expect(activator.queuedActivationCount == 1)
+        let edited = notification ? target : source
+        let now = Date()
+        #expect(manager.setSessionSnooze(for: edited, until: now + 60, now: now))
+        #expect(manager.setSessionSnooze(for: edited, until: nil, now: now))
+        await bridge.completeActivation(blocker.id)
+        _ = await blocking.value
+        guard case .unavailable = await queued.value else {
+            Issue.record("Queued activation survived snooze")
+            return
+        }
+        #expect(await bridge.recordedActivationCalls() == [blocker.id])
+    }
+
+    @Test(arguments: [false, true])
+    func cycleUndoDoesNotRetryAfterSourceSnooze(sharedTerminal: Bool) async throws {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.autoAdvanceOnBusy,
+                                       AppStorageKeys.highlightOnHotkey)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.autoAdvanceOnBusy)
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
+        let manager = TestFixtures.isolatedSessionManager()
+        let origin = makeSession("origin")
+        var source = makeSession("source")
+        if sharedTerminal { source.tmuxPane = "%1" }
+        var alias = makeSession("source", agentSessionID: "alias")
+        alias.tmuxPane = "%2"
+        manager.testSetSessions(sharedTerminal ? [origin, source, alias] : [origin, source])
+        manager.testSetFocusedSessionID(origin.id)
+        let now = Date()
+        #expect(manager.cycleForward(now: now)?.id == source.id)
+        if sharedTerminal {
+            manager.testUpdateSessionState(sessionID: source.id, state: .working, allowsAutomation: false)
+            manager.testSetFocusedSessionID(source.terminalFocusID)
+            #expect(manager.resolvedFocusedSession?.id == alias.id)
+        }
+
+        let bridge = SessionActivatorMockBridge(behaviors: [origin.id: .suspendsOnce])
+        let registry = TerminalBridgeRegistry()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let hotkeys = HotkeyManager(sessionManager: manager, activator: activator, now: { now + 1 })
+        let task = Task { await hotkeys.handleCycleBackward(wasTerminalFrontmost: true) }
+        await bridge.waitUntilActivationStarts(origin.id)
+        #expect(manager.setSessionSnooze(for: source, until: now + 60, now: now + 1))
+        if sharedTerminal {
+            #expect(manager.setSessionSnooze(for: source, until: nil, now: now + 2))
+        }
+        await bridge.completeActivation(origin.id)
+        await task.value
+        #expect(await bridge.recordedActivationCalls() == [origin.id])
+        #expect(await bridge.recordedHighlightCalls().isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func ordinaryCycleSourceRemovalPreservesCompletionUnlessSnoozed(snoozes: Bool) async throws {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.highlightOnHotkey)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
+        let manager = TestFixtures.isolatedSessionManager()
+        let source = makeSession("source")
+        let target = makeSession("target")
+        manager.testSetSessions([source, target])
+        manager.testSetFocusedSessionID(source.id)
+        let bridge = SessionActivatorMockBridge(behaviors: [target.id: .suspendsOnce])
+        let registry = TerminalBridgeRegistry()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let hotkeys = HotkeyManager(sessionManager: manager, activator: activator)
+        let task = Task { await hotkeys.handleCycleForward(wasTerminalFrontmost: true) }
+        await bridge.waitUntilActivationStarts(target.id)
+        if snoozes {
+            let now = Date()
+            #expect(manager.setSessionSnooze(for: source, until: now + 60, now: now))
+        }
+        manager.removeSession(sessionID: source.id)
+        await bridge.completeActivation(target.id)
+        await task.value
+        #expect(await bridge.recordedHighlightCalls() == (snoozes ? [] : [target.id]))
+    }
+
+    @Test func ordinaryCycleCompletesWhenReplacementSourceIsSnoozed() async {
+        let restore = preserveDefaults(AppStorageKeys.queueOrderMode, AppStorageKeys.highlightOnHotkey)
+        defer { restore() }
+        UserDefaults.standard.set(QueueOrderMode.fair.rawValue, forKey: AppStorageKeys.queueOrderMode)
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.highlightOnHotkey)
+        let manager = TestFixtures.isolatedSessionManager()
+        let source = makeSession("source")
+        let target = makeSession("target")
+        manager.testSetSessions([source, target])
+        manager.testSetFocusedSessionID(source.id)
+        let bridge = SessionActivatorMockBridge(behaviors: [target.id: .suspendsOnce])
+        let registry = TerminalBridgeRegistry()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(sessionManager: manager, registry: registry, presentBeacon: { _, _, _, _ in })
+        let hotkeys = HotkeyManager(sessionManager: manager, activator: activator)
+        let task = Task { await hotkeys.handleCycleForward(wasTerminalFrontmost: true) }
+        await bridge.waitUntilActivationStarts(target.id)
+        let now = Date()
+        #expect(manager.addOrUpdateSession(
+            agentSessionID: "replacement",
+            terminalSessionID: source.terminalSessionID,
+            projectPath: source.projectPath,
+            state: .idle,
+            event: "SessionStart",
+            now: now
+        ))
+        if let replacement = manager.sessions.first(where: { $0.id == source.id }) {
+            #expect(replacement.agentSessionID == "replacement")
+            #expect(manager.setSessionSnooze(for: replacement, until: now + 60, now: now))
+        } else {
+            Issue.record("Expected replacement source")
+        }
+        await bridge.completeActivation(target.id)
+        await task.value
+        #expect(await bridge.recordedHighlightCalls() == [target.id])
+    }
+
     @Test func activate_success_returnsActivatedAndClearsGuard() async {
         let manager = SessionManager()
         let registry = TerminalBridgeRegistry()

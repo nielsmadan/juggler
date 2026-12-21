@@ -1,6 +1,12 @@
 import Foundation
 import SwiftUI
 
+@MainActor
+final class SnoozeNavigationContext {
+    let id = UUID()
+    fileprivate(set) var isInvalidated = false
+}
+
 enum QueuePosition: Equatable {
     case topOfIdle
     case topOfIdleBelowPermission
@@ -108,6 +114,11 @@ final class SessionManager {
     let dispositionStore: SessionDispositionStore
     let nameStore: SessionNameStore
 
+    @ObservationIgnored private var snoozeScheduler: SnoozeDeadlineScheduler?
+    @ObservationIgnored private weak var snoozeNotificationManager: NotificationManager?
+    @ObservationIgnored private var snoozeExpiryAttentionReady = false
+    @ObservationIgnored private var hasStoppedSnoozeScheduling = false
+    private let snoozeSchedulingBatch = PersistenceBatch()
     private let hiddenBindings: HiddenBindingStore
 
     /// Start-of-day of the last day we observed, for detecting midnight rollover.
@@ -115,6 +126,7 @@ final class SessionManager {
 
     func testSetSessions(_ newSessions: [Session]) {
         sessions = newSessions
+        snoozeDeadlinesDidChange()
     }
 
     func testSetFocusedSessionID(_ id: String?) {
@@ -240,7 +252,8 @@ final class SessionManager {
     }
 
     func makeNotificationTarget(sessionID: String) -> SessionNotificationTarget? {
-        guard let session = sessions.first(where: { $0.id == sessionID }), !session.isHidden else { return nil }
+        guard let session = sessions.first(where: { $0.id == sessionID }),
+              !session.isHidden, !session.isSnoozed else { return nil }
         notificationSequence += 1
         return SessionNotificationTarget(
             identity: session.noteKey,
@@ -250,7 +263,7 @@ final class SessionManager {
 
     func session(for target: SessionNotificationTarget) -> Session? {
         sessions.first {
-            !$0.isHidden && $0.notificationToken == target.token && $0.noteKey == target.identity
+            !$0.isHidden && !$0.isSnoozed && $0.notificationToken == target.token && $0.noteKey == target.identity
         }
     }
 
@@ -268,6 +281,24 @@ final class SessionManager {
         animationController.cancel(sessionID: id)
     }
 
+    private func invalidateSnoozeNavigation(at index: Int) {
+        sessions[index].snoozeReminder = nil
+        sessions[index].snoozeNavigationContext.isInvalidated = true
+        sessions[index].snoozeNavigationContext = SnoozeNavigationContext()
+        let session = sessions[index]
+        if lastActiveSessionID == session.id { lastActiveSessionID = nil }
+        let ids = Set([session.scriptID, session.provisionalScriptID].compactMap { $0 })
+        if let step = lastCycleStep, ids.contains(step.targetID) || step.originID.map(ids.contains) == true {
+            lastCycleStep = nil
+        }
+        if let step = lastForwardCycle, ids.contains(step.targetID) || ids.contains(step.originID) {
+            lastForwardCycle = nil
+        }
+        if let reveal = monitorReveal, reveal.source == .cycle, ids.contains(reveal.scriptID) {
+            monitorReveal = nil
+        }
+    }
+
     func makeAutomaticActivation(
         _ kind: SessionAutomaticActivation.Kind,
         sessionID: String
@@ -275,16 +306,17 @@ final class SessionManager {
         guard let source = sessions.first(where: { $0.id == sessionID }) else { return nil }
         let request = SessionAutomaticActivation(
             kind: kind, sourceID: source.id, sourceIdentity: source.agentSessionIdentity,
-            sourceToken: source.automationToken, contextToken: automationContextToken
+            sourceToken: source.automationToken, sourceSnoozeToken: source.snoozeNavigationContext.id,
+            contextToken: automationContextToken
         )
         return isValidAutomaticActivation(request) ? request : nil
     }
 
     func isValidAutomaticActivation(_ request: SessionAutomaticActivation) -> Bool {
-        guard request.contextToken == automationContextToken,
+        guard !hasStoppedSnoozeScheduling, request.contextToken == automationContextToken,
               let source = sessions.first(where: { $0.id == request.sourceID }),
               source.agentSessionIdentity == request.sourceIdentity,
-              source.automationToken == request.sourceToken, !source.isHidden else { return false }
+              source.automationToken == request.sourceToken, !source.isHidden, !source.isSnoozed else { return false }
         switch request.kind {
         case .advance:
             return (source.state == .working || source.state == .compacting)
@@ -292,6 +324,13 @@ final class SessionManager {
                 && (lastActiveSessionID == nil || lastActiveSessionID == source.id)
         case .restart:
             return source.isCycleEligible
+        }
+    }
+
+    func isAutomaticSnoozeContextCurrent(_ request: SessionAutomaticActivation) -> Bool {
+        !hasStoppedSnoozeScheduling && sessions.contains {
+            $0.id == request.sourceID && $0.agentSessionIdentity == request.sourceIdentity
+                && $0.snoozeNavigationContext.id == request.sourceSnoozeToken && !$0.isSnoozed
         }
     }
 
@@ -321,6 +360,7 @@ final class SessionManager {
     ) {
         guard request.kind == .advance, activationToken == token, activationTarget == target.id,
               activationFocusContextToken == automationContextToken,
+              isAutomaticSnoozeContextCurrent(request),
               sessions.contains(where: {
                   $0.id == target.id && $0.agentSessionIdentity == target.agentSessionIdentity
                       && $0.automationToken == target.automationToken
@@ -405,7 +445,9 @@ final class SessionManager {
     /// set while auto-advance is off — see `applyStateChange`.
     var currentReferenceSessionID: String? {
         if isFocusedSessionHidden { return isSessionFocused ? revealedHiddenSessionID : nil }
-        if let lastActive = lastActiveSessionID, sessions.contains(where: { $0.id == lastActive && !$0.isHidden }) {
+        if let lastActive = lastActiveSessionID, sessions.contains(where: {
+            $0.id == lastActive && !$0.isHidden && !$0.isSnoozed
+        }) {
             return lastActive
         }
         if isSessionFocused { return currentSession?.id }
@@ -719,13 +761,16 @@ final class SessionManager {
 
         logDebug(.session, "\(sessions[index].displayName): \(oldState.rawValue) → \(newState.rawValue)")
 
-        // Must precede the state change so effectiveSection keeps the row in its old section.
         let wasCyclable = sessions[index].isCycleEligible
         let isHidden = sessions[index].isHidden
-        if oldState != newState { sessions[index].automationToken = UUID() }
+        if oldState != newState {
+            sessions[index].automationToken = UUID()
+            sessions[index].snoozeReminder = nil
+        }
         if !allowsAnimation {
             animationController.cancel(sessionID: sessionID)
         } else if !isHidden {
+            // Start the section animation before changing state so the departing row stays in its old section.
             animationController.animateTransition(
                 sessionID: sessions[index].id,
                 from: oldState,
@@ -752,10 +797,10 @@ final class SessionManager {
         if isCyclable || newState == .backburner, lastActiveSessionID == sessionID {
             lastActiveSessionID = nil
         }
-        guard allowsAutomation, !isHidden else { return }
+        guard allowsAutomation, !isHidden,
+              sessions.first(where: { $0.id == sessionID })?.isSnoozed != true else { return }
 
-        // Handle auto-advance when a session goes busy (not backburner — that's a deliberate user action
-        // handled by HotkeyManager.handleBackburner directly)
+        // Backburner and snooze commands control their own go-to-next behavior.
         if wasCyclable, !isCyclable, newState != .backburner {
             // Only act if the user is still focused on this session.
             // If they already cycled away, the hook arrived late — don't yank them.
@@ -784,20 +829,20 @@ final class SessionManager {
             }
         }
 
-        if !wasCyclable, isCyclable {
-            let autoRestart = UserDefaults.standard.bool(forKey: AppStorageKeys.autoRestartOnIdle)
-            if autoRestart {
-                let cyclableCount = cyclableSessions.count
-                if cyclableCount == 1, let request = makeAutomaticActivation(.restart, sessionID: sessionID) {
-                    logDebug(.session, "Auto-restart triggered for \(sessionID)")
-                    NotificationCenter.default.post(
-                        name: .shouldAutoRestart,
-                        object: nil,
-                        userInfo: ["sessionID": sessionID, "request": request]
-                    )
-                }
-            }
+        if !wasCyclable, isCyclable,
+           UserDefaults.standard.bool(forKey: AppStorageKeys.autoRestartOnIdle), cyclableSessions.count == 1 {
+            postAutoRestart(sessionID: sessionID)
         }
+    }
+
+    private func postAutoRestart(sessionID: String) {
+        guard let request = makeAutomaticActivation(.restart, sessionID: sessionID) else { return }
+        logDebug(.session, "Auto-restart triggered for \(sessionID)")
+        NotificationCenter.default.post(
+            name: .shouldAutoRestart,
+            object: nil,
+            userInfo: ["sessionID": sessionID, "request": request]
+        )
     }
 
     /// Detects local-midnight rollover (called from the monitor view's periodic
@@ -997,7 +1042,7 @@ final class SessionManager {
         let autoAdvance = UserDefaults.standard.bool(forKey: AppStorageKeys.autoAdvanceOnBusy)
         if !autoAdvance, let lastID = lastActiveSessionID,
            let session = sessions.first(where: { $0.id == lastID }),
-           !session.isHidden, !session.isCycleEligible {
+           !session.isHidden, !session.isSnoozed, !session.isCycleEligible {
             return session
         }
 
@@ -1335,6 +1380,7 @@ final class SessionManager {
             sessions[index].replaceAgentSessionIdentity(with: incoming)
             sessions[index].disposition = sessions[index].transientDispositionOverrides
                 .applying(to: dispositionStore.disposition(for: incoming))
+            if sessions[index].isSnoozed { invalidateSnoozeNavigation(at: index) }
             clearUnfocusedHiddenAnchor()
             if let transientNote {
                 let normalized = noteStore.setNote(transientNote, for: incoming)
@@ -1358,6 +1404,7 @@ final class SessionManager {
             invalidateDeferredWork(at: index)
             if activationTarget == sessionID { endActivation() }
             sessions[index].replaceAgentSessionIdentity(with: incoming)
+            sessions[index].snoozeNavigationContext = SnoozeNavigationContext()
             sessions[index].note = noteStore.note(for: incoming)
             sessions[index].customName = nameStore.name(for: incoming)
             sessions[index].disposition = dispositionStore.disposition(for: incoming)
@@ -1365,6 +1412,7 @@ final class SessionManager {
             sessions[index].gitRepoName = nil
             sessions[index].transcriptPath = nil
             sessions[index].details = SessionDetails()
+            sessions[index].resetHookPhase()
             sessions[index].bindingTurnObservations = [:]
             sessions[index].turnCount = 0
         }
@@ -1402,6 +1450,187 @@ final class SessionManager {
         setSessionPrioritized(sessionID: sessionID, isPrioritized: !session.isPrioritized)
     }
 
+    func startSnoozeScheduling(
+        scheduler: SnoozeDeadlineScheduler = SnoozeDeadlineScheduler(),
+        notificationManager: NotificationManager? = nil
+    ) {
+        guard snoozeScheduler == nil else { return }
+        snoozeScheduler = scheduler
+        hasStoppedSnoozeScheduling = false
+        snoozeNotificationManager = notificationManager
+        snoozeExpiryAttentionReady = false
+        dispositionStore.snoozeDeadlinesDidChange = { [weak self] in self?.snoozeDeadlinesDidChange() }
+        scheduler.observeClockChanges { [weak self] now in self?.expireSnoozes(now: now) }
+        expireSnoozes(now: scheduler.now())
+    }
+
+    func finishSnoozeStartup() {
+        guard let scheduler = snoozeScheduler, !snoozeExpiryAttentionReady else { return }
+        expireSnoozes(now: scheduler.now())
+        snoozeExpiryAttentionReady = true
+    }
+
+    func stopSnoozeScheduling() {
+        hasStoppedSnoozeScheduling = true
+        automationContextToken = UUID()
+        snoozeExpiryAttentionReady = false
+        snoozeScheduler?.stop()
+        snoozeScheduler = nil
+        snoozeNotificationManager = nil
+        dispositionStore.snoozeDeadlinesDidChange = nil
+    }
+
+    func currentSnoozeTime() -> Date {
+        snoozeScheduler?.now() ?? Date()
+    }
+
+    private func refreshSnoozeDeadline() {
+        guard let snoozeScheduler else { return }
+        let persisted = dispositionStore.dispositions.values.lazy.compactMap { $0.snooze?.until }.min()
+        let transient = sessions.lazy.filter { !$0.agentSessionIdentity.isPersistent }.compactMap(\.snoozedUntil).min()
+        let earliest = [persisted, transient].compactMap { $0 }.min()
+        snoozeScheduler.update(deadline: earliest) { [weak self] now in self?.expireSnoozes(now: now) }
+    }
+
+    private func snoozeDeadlinesDidChange() {
+        guard snoozeScheduler != nil else { return }
+        snoozeSchedulingBatch.write(refreshSnoozeDeadline)
+    }
+
+    private func withDispositionBatch(_ update: () -> Void) {
+        snoozeSchedulingBatch.withBatch({ dispositionStore.withBatch(update) }, flush: refreshSnoozeDeadline)
+    }
+
+    private func resolveSnoozeTarget(
+        _ target: Session, expectedResetGeneration: Int?
+    ) -> (identity: AgentSessionIdentity?, row: Session?)? {
+        guard expectedResetGeneration == nil || expectedResetGeneration == sessionResetGeneration else { return nil }
+        let current = sessionForEditor(target)
+        let identity = target.noteKey ?? current?.noteKey
+        guard identity != nil || current != nil else { return nil }
+        return (identity, current)
+    }
+
+    func snoozeDeadline(for target: Session, expectedResetGeneration: Int) -> Date? {
+        guard let resolved = resolveSnoozeTarget(target, expectedResetGeneration: expectedResetGeneration) else {
+            return nil
+        }
+        if let identity = resolved.identity {
+            return dispositionStore.disposition(for: identity).snooze?.until
+        }
+        return resolved.row?.snoozedUntil
+    }
+
+    @discardableResult
+    func setSessionSnooze(
+        for target: Session,
+        until: Date?,
+        now: Date = Date(),
+        expectedResetGeneration: Int? = nil,
+        allowsAnimation: Bool = true
+    ) -> Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,
+              let resolved = resolveSnoozeTarget(target, expectedResetGeneration: expectedResetGeneration) else {
+            return false
+        }
+        if let until {
+            guard until.timeIntervalSinceReferenceDate.isFinite, until > now else { return false }
+        }
+        let (identity, current) = resolved
+        let rows = identity.map { key in sessions.filter { $0.noteKey == key } } ?? current.map { [$0] } ?? []
+        let representative = current ?? rows.first
+        let snooze = until.map { snoozeDisposition(until: $0, rows: rows, now: now) }
+        withDispositionBatch {
+            dailyStats.withBatch {
+                if let representative {
+                    synchronizeSnooze(snooze, sessionID: representative.id, now: now,
+                                      allowsAnimation: allowsAnimation)
+                } else if let identity {
+                    var disposition = dispositionStore.disposition(for: identity)
+                    disposition.snooze = snooze
+                    dispositionStore.setDisposition(disposition, for: identity)
+                }
+            }
+        }
+        return true
+    }
+
+    func expireSnoozes(now: Date = Date()) {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { return }
+        let expiry = clearExpiredSnoozes(now: now)
+        deliverSnoozeExpiry(expiry)
+    }
+
+    private struct SnoozeExpiryBatch {
+        let scriptIDs: Set<UUID>
+        let wasQueueEmpty: Bool
+        let now: Date
+    }
+
+    private func clearExpiredSnoozes(
+        now: Date,
+        preferredRow: Session? = nil,
+        wasQueueEmpty: Bool? = nil,
+        allowsAnimation: Bool = true
+    ) -> SnoozeExpiryBatch {
+        var due = sessions.filter { $0.snoozedUntil.map { $0 <= now } == true }
+        if let preferredRow, let key = preferredRow.noteKey,
+           preferredRow.disposition != dispositionStore.disposition(for: key),
+           let index = due.firstIndex(where: { $0.scriptID == preferredRow.scriptID }) {
+            let initiator = due.remove(at: index)
+            due.insert(initiator, at: 0)
+        }
+        let ids = Self.batchInitiatorIDs(in: due)
+        let batch = makeDispositionBatch(for: due)
+        let persistentRows = batch.rowsByIdentity.values.flatMap { $0.filter(\.isSnoozed) }
+        let transientRows = due.filter { $0.noteKey == nil }
+        let expiry = SnoozeExpiryBatch(
+            scriptIDs: Set((persistentRows + transientRows).map(\.scriptID)),
+            wasQueueEmpty: wasQueueEmpty ?? !sessions.contains(where: \.isCycleEligible),
+            now: now
+        )
+        withDispositionBatch {
+            dailyStats.withBatch {
+                for id in ids {
+                    synchronizeSnooze(nil, sessionID: id, now: now, allowsAnimation: allowsAnimation, batch: batch)
+                }
+                dispositionStore.clearExpiredSnoozes(now: now)
+                snoozeDeadlinesDidChange()
+            }
+        }
+        return expiry
+    }
+
+    private func deliverSnoozeExpiry(
+        _ expiry: SnoozeExpiryBatch,
+        excluding: Set<UUID> = [],
+        hookDelivery: SessionStateNotificationDelivery? = nil
+    ) {
+        guard snoozeExpiryAttentionReady else { return }
+        let eligible = cyclableSessions.filter {
+            expiry.scriptIDs.contains($0.scriptID) && !excluding.contains($0.scriptID)
+        }
+        if expiry.wasQueueEmpty, let first = eligible.first,
+           UserDefaults.standard.bool(forKey: AppStorageKeys.autoRestartOnIdle) {
+            postAutoRestart(sessionID: first.id)
+        }
+        let delivery = if let hookDelivery, hookDelivery.notificationManager != nil || hookDelivery.sink != nil {
+            hookDelivery
+        } else {
+            SessionStateNotificationDelivery(notificationManager: snoozeNotificationManager)
+        }
+        var notified: Set<AgentSessionIdentity> = []
+        for session in eligible {
+            guard let notification = SessionStateNotification(state: session.state),
+                  delivery.isEnabled(for: notification) else { continue }
+            if let identity = session.noteKey, !notified.insert(identity).inserted { continue }
+            if let index = sessions.firstIndex(where: { $0.scriptID == session.scriptID }) {
+                sessions[index].snoozeReminder = SnoozeReminder(state: session.state, deliveredAt: expiry.now)
+            }
+            delivery.send(notification, for: session, from: self)
+        }
+    }
+
     private struct TransitionEffects {
         let allowsAutomation: Bool
         let allowsAnimation: Bool
@@ -1426,6 +1655,56 @@ final class SessionManager {
         return sessions.firstIndex { $0.id == id }
     }
 
+    private func snoozeDisposition(
+        until: Date,
+        rows: [Session],
+        now: Date
+    ) -> SnoozeDisposition {
+        var observations: [String: BindingTurnObservation] = [:]
+        var awaitingByBinding: [String: Bool] = [:]
+        for row in rows {
+            observations.merge(row.bindingTurnObservations) { $0.merging($1) }
+            if let bindingID = row.currentHookBinding?.id ?? row.attributedHookPhase?.bindingID {
+                let phase = row.attributedHookPhase
+                let matchesBinding = phase == nil || phase?.bindingID == bindingID
+                if matchesBinding {
+                    let observation = phase?.observation ?? BindingTurnObservation(
+                        turns: row.details.reportedTurns, observedAt: row.details.observedAt
+                    )
+                    observations.merge([bindingID: observation]) { $0.merging($1) }
+                }
+                let awaiting = matchesBinding && row.isReliablyAwaitingUser
+                awaitingByBinding.merge([bindingID: awaiting]) { $0 && $1 }
+            }
+        }
+        let unbound = rows.filter { $0.currentHookBinding == nil && $0.attributedHookPhase?.bindingID == nil }
+        let fallbackRows = unbound.isEmpty ? rows : unbound
+        let awaiting = !fallbackRows.isEmpty && fallbackRows.allSatisfy(\.isReliablyAwaitingUser)
+        return SnoozeDisposition(
+            until: until, setAt: now, wasAwaitingUser: awaiting,
+            turnsByBinding: observations.compactMapValues(\.knownTurns),
+            awaitingByBinding: awaitingByBinding,
+            observedAtByBinding: observations.compactMapValues(\.observedAt)
+        )
+    }
+
+    private func synchronizeSnooze(
+        _ snooze: SnoozeDisposition?,
+        sessionID: String,
+        now: Date,
+        allowsAnimation: Bool,
+        batch: DispositionBatch? = nil
+    ) {
+        guard let index = sessionIndex(for: sessionID, batch: batch) else { return }
+        var disposition = sessions[index].disposition
+        disposition.snooze = snooze
+        if !sessions[index].agentSessionIdentity.isPersistent {
+            sessions[index].transientDispositionOverrides.setSnooze(snooze)
+        }
+        synchronizeDisposition(disposition, sessionID: sessionID, now: now,
+                               allowsAutomation: false, allowsAnimation: allowsAnimation, batch: batch)
+    }
+
     private func synchronizeDisposition(
         _ disposition: SessionDisposition,
         sessionID: String,
@@ -1443,66 +1722,97 @@ final class SessionManager {
             .filter { $0.id != sessionID }.map(\.id)
         for id in matchingIDs {
             guard let index = sessionIndex(for: id, batch: batch) else { continue }
-            if disposition.isHidden, !sessions[index].isHidden {
+            let previous = sessions[index]
+            let becameHidden = disposition.isHidden && !previous.isHidden
+            let changedSnooze = disposition.snooze != nil && disposition.snooze != previous.disposition.snooze
+            if becameHidden || changedSnooze {
                 invalidateDeferredWork(at: index)
-                if lastActiveSessionID == id { lastActiveSessionID = nil }
-                if isFocused(sessions[index]) { suppressReveal(of: id) }
             }
-            let wasPrioritized = sessions[index].isPrioritized
-            let dispositionChanged = sessions[index].disposition != disposition
-            sessions[index].disposition = disposition
-            let oldState = sessions[index].state
-            let newState: SessionState = if disposition.backburner != nil {
-                .backburner
+            if becameHidden {
+                if lastActiveSessionID == id { lastActiveSessionID = nil }
+                if isFocused(previous) { suppressReveal(of: id) }
+            }
+            if changedSnooze { invalidateSnoozeNavigation(at: index) }
+            if disposition.backburner != nil || disposition.snooze != nil {
+                sessions[index].preserveActualState()
+            }
+            let oldState = previous.state
+            let actualState = if previous.isSnoozed || disposition.snooze != nil {
+                previous.actualState
             } else if oldState == .backburner, let wakeState {
                 wakeState
             } else {
                 oldState
             }
+            sessions[index].disposition = disposition
+            let newState = disposition.projectedState(actual: actualState)
             if oldState != newState {
                 applyStateChange(at: index, from: oldState, to: newState, now: now,
                                  allowsAutomation: allowsAutomation && id == sessionID,
                                  allowsAnimation: allowsAnimation)
-            } else if !allowsAnimation, dispositionChanged {
+            } else if !allowsAnimation, previous.disposition != disposition {
                 animationController.cancel(sessionID: id)
             }
-            if wasPrioritized != disposition.isPrioritized {
-                reconcilePrioritizedPlacement(sessionID: id, wasPrioritized: wasPrioritized, now: now,
+            if previous.isPrioritized != disposition.isPrioritized {
+                reconcilePrioritizedPlacement(sessionID: id, wasPrioritized: previous.isPrioritized, now: now,
                                               allowsAnimation: allowsAnimation)
             }
         }
+        if !identity.isPersistent, target.snoozedUntil != disposition.snooze?.until {
+            snoozeDeadlinesDidChange()
+        }
+    }
+
+    private func shouldWakeSnooze(_ snooze: SnoozeDisposition, evidence: SnoozeWorkEvidence, now: Date) -> Bool {
+        let clearsWhenBusy = UserDefaults.standard.object(forKey: AppStorageKeys.clearSnoozeOnBusy) as? Bool ?? true
+        return snooze.until > now && clearsWhenBusy && snooze.shouldWake(evidence)
     }
 
     private func applyIncomingState(
         sessionID: String,
-        state: SessionState,
-        event: String?,
-        source: StatusSource,
-        detailsChange: DetailsChange?,
-        bindingID: String?,
-        allowsAnimation: Bool
-    ) {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        evidence: SnoozeWorkEvidence,
+        now: Date,
+        allowsAnimation: Bool,
+        wasQueueEmpty: Bool? = nil
+    ) -> SnoozeExpiryBatch? {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return nil }
         var disposition = sessions[index].disposition
-        let evidence: SessionDetails = if case let .replace(details)? = detailsChange {
-            details
-        } else {
-            SessionDetails()
+        let previousSnooze = disposition.snooze
+        sessions[index].recordHookPhase(evidence.phase, attributed: evidence.hasAttributedPhase)
+        if let snooze = previousSnooze, snooze.until <= now {
+            return clearExpiredSnoozes(now: now, preferredRow: sessions[index],
+                                       wasQueueEmpty: wasQueueEmpty, allowsAnimation: allowsAnimation)
         }
-        if let backburner = disposition.backburner,
-           backburner.shouldWake(agent: sessions[index].agent, state: state, event: event,
-                                 source: source, details: evidence, bindingID: bindingID) {
-            disposition.backburner = nil
+        if let snooze = previousSnooze, shouldWakeSnooze(snooze, evidence: evidence, now: now) {
+            disposition.snooze = nil
             if !sessions[index].agentSessionIdentity.isPersistent {
-                sessions[index].transientDispositionOverrides.backburner = .set(nil)
+                sessions[index].transientDispositionOverrides.setSnooze(nil)
             }
         }
-        synchronizeDisposition(disposition, sessionID: sessionID, wakeState: state, allowsAutomation: source == .live,
+        if let backburner = disposition.backburner,
+           backburner.shouldWake(agent: sessions[index].agent, state: evidence.state, event: evidence.event,
+                                 source: evidence.source, details: evidence.details, bindingID: evidence.bindingID) {
+            disposition.backburner = nil
+            if !sessions[index].agentSessionIdentity.isPersistent {
+                sessions[index].transientDispositionOverrides.setBackburner(nil)
+            }
+        }
+        let allowsAutomation = evidence.source == .live
+        synchronizeDisposition(disposition, sessionID: sessionID, wakeState: evidence.state, now: now,
+                               allowsAutomation: allowsAutomation,
                                allowsAnimation: allowsAnimation)
-        guard disposition.backburner == nil,
-              let session = sessions.first(where: { $0.id == sessionID }), session.state != state else { return }
-        applyStateChange(sessionID: sessionID, from: session.state, to: state, allowsAutomation: source == .live,
-                         allowsAnimation: allowsAnimation)
+        let actualState = previousSnooze == nil ? evidence.state : evidence.phase.state
+        let newState = disposition.projectedState(actual: actualState)
+        guard let session = sessions.first(where: { $0.id == sessionID }), session.state != newState else { return nil }
+        applyStateChange(
+            sessionID: sessionID,
+            from: session.state,
+            to: newState,
+            now: now,
+            allowsAutomation: allowsAutomation,
+            allowsAnimation: allowsAnimation
+        )
+        return nil
     }
 
     private func hydrateStoredConversationFields(for session: inout Session) {
@@ -1513,24 +1823,27 @@ final class SessionManager {
 
     private func hydrateDisposition(
         for session: inout Session,
-        event: String?,
-        source: StatusSource,
-        bindingID: String?,
+        evidence: SnoozeWorkEvidence,
         now: Date
-    ) {
+    ) -> SnoozeDisposition? {
         session.disposition = dispositionStore.disposition(for: session.agentSessionIdentity)
-        if session.state == .backburner, session.disposition.backburner == nil {
+        let previousSnooze = session.disposition.snooze
+        if let snooze = previousSnooze, snooze.until <= now || shouldWakeSnooze(snooze, evidence: evidence, now: now) {
+            session.disposition.snooze = nil
+        }
+        if session.state == .backburner, session.disposition.backburner == nil, previousSnooze == nil {
             session.disposition.backburner = BackburnerDisposition(
                 wasAwaitingUser: false, backburneredAt: now,
                 turnsByBinding: session.bindingTurnObservations.compactMapValues(\.turns)
             )
         }
         if let backburner = session.disposition.backburner,
-           backburner.shouldWake(agent: session.agent, state: session.state, event: event,
-                                 source: source, details: session.details, bindingID: bindingID) {
+           backburner.shouldWake(agent: session.agent, state: session.state, event: evidence.event,
+                                 source: evidence.source, details: session.details, bindingID: evidence.bindingID) {
             session.disposition.backburner = nil
         }
-        if session.disposition.backburner != nil { session.state = .backburner }
+        session.state = session.disposition.projectedState(actual: session.actualState)
+        return previousSnooze
     }
 
     private func backburnerDisposition(for session: Session, now: Date,
@@ -1541,7 +1854,8 @@ final class SessionManager {
             observations.merge(row.bindingTurnObservations) { $0.merging($1) }
         }
         return BackburnerDisposition(
-            wasAwaitingUser: session.state.isIncludedInCycle, backburneredAt: now,
+            wasAwaitingUser: (session.isSnoozed ? session.actualState : session.state).isIncludedInCycle,
+            backburneredAt: now,
             turnsByBinding: observations.compactMapValues(\.turns)
         )
     }
@@ -1635,11 +1949,11 @@ final class SessionManager {
         return incoming.observedAt >= claim.observedAt
     }
 
-    private func removeHookOccupant(_ occupant: Session) {
+    private func removeHookOccupant(_ occupant: Session, now: Date) {
         let preservesLiveFocus = focusedSessionID == occupant.id && liveFocus?.generation == focusGeneration
             && liveFocus?.terminalType == occupant.terminalType
         let fromCycle = isFocusFromCycle
-        removeSession(sessionID: occupant.id)
+        removeSession(sessionID: occupant.id, now: now)
         if preservesLiveFocus {
             let pane = lastFocusedLocalPaneByTerminal[occupant.terminalType]
                 ?? occupant.liveHostPaneID ?? occupant.terminalSessionID
@@ -1648,7 +1962,7 @@ final class SessionManager {
         }
     }
 
-    func prepareHookAddress(_ status: HooklinesinkerStatus, source: StatusSource) -> Bool {
+    func prepareHookAddress(_ status: HooklinesinkerStatus, source: StatusSource, now: Date) -> Bool {
         let bound = session(forHookBinding: status.bindingIdentity)
         if let occupant = sessions
             .first(where: { $0.id == status.rowID && $0.scriptID != bound?.scriptID }) {
@@ -1659,7 +1973,7 @@ final class SessionManager {
                 guard source != .hydration, canDisplaceHookOccupant(occupant, status: status, source: source) else {
                     return false
                 }
-                removeHookOccupant(occupant)
+                removeHookOccupant(occupant, now: now)
             }
         }
         guard let bound, bound.id != status.rowID else { return true }
@@ -1680,9 +1994,9 @@ final class SessionManager {
         reconcileNavigationAfterRelocation(previous: session, moved: moved)
     }
 
-    func applySuppressedHookStatus(_ status: HooklinesinkerStatus, source: StatusSource) -> Bool {
+    func applySuppressedHookStatus(_ status: HooklinesinkerStatus, source: StatusSource, now: Date) -> Bool {
         guard let bound = session(forHookBinding: status.bindingIdentity),
-              prepareHookAddress(status, source: source),
+              prepareHookAddress(status, source: source, now: now),
               let index = sessions.firstIndex(where: { $0.scriptID == bound.scriptID }) else { return false }
         recordAppliedHookAddress(status, remoteHost: sessions[index].remoteHost)
         sessions[index].hookUpdateToken = UUID()
@@ -1746,24 +2060,28 @@ final class SessionManager {
         bindingID: String? = nil,
         source: StatusSource = .live,
         detailsChange: DetailsChange? = nil,
-        hookStatus: HooklinesinkerStatus? = nil
+        hookStatus: HooklinesinkerStatus? = nil,
+        notificationContext: HookNotificationContext? = nil,
+        now: Date = Date(),
+        wasQueueEmpty: Bool? = nil
     ) -> Bool {
+        let wasQueueEmpty = wasQueueEmpty ?? !sessions.contains(where: \.isCycleEligible)
         let compositeID = Session.rowID(terminalSessionID: terminalSessionID, tmuxPane: tmuxPane,
                                         terminalType: terminalType)
         let incomingIdentity = AgentSessionIdentity(agent: agent, agentSessionID: agentSessionID)
-
         if let index = sessions.firstIndex(where: { $0.id == compositeID }) {
-            let oldState = sessions[index].state
-            let wasPrioritized = sessions[index].isPrioritized
+            let previous = sessions[index]
 
             let transition = updateAgentSessionIdentity(
-                at: index,
-                incoming: incomingIdentity,
-                event: event,
-                source: source
+                at: index, incoming: incomingIdentity, event: event, source: source
             )
             guard transition != .rejected else { return false }
             let isReplacement = if case .replaced = transition { true } else { false }
+            let evidence = SnoozeWorkEvidence(
+                agent: agent, state: state, event: event, source: source, detailsChange: detailsChange,
+                bindingID: bindingID, hookStatus: hookStatus, previous: isReplacement ? nil : previous
+            )
+            let priorSnooze = sessions[index].disposition.snooze
             if isReplacement { sessions[index].projectPath = projectPath }
             sessions[index].hookUpdateToken = UUID()
 
@@ -1779,21 +2097,30 @@ final class SessionManager {
                 remoteHost: remoteHost
             )
             if let hookStatus { recordAppliedHookAddress(hookStatus, remoteHost: sessions[index].remoteHost) }
-            // Backburnered remote sessions still need a live pane for activation.
+            // Snoozed and backburnered remote sessions still need a live pane for explicit activation.
             refreshBindings(at: index, event: event, bindingID: bindingID, incoming: incomingIdentity)
 
-            applyIncomingState(sessionID: compositeID, state: state, event: event, source: source,
-                               detailsChange: detailsChange, bindingID: bindingID, allowsAnimation: !isReplacement)
-            reconcilePrioritizedPlacement(sessionID: compositeID, wasPrioritized: wasPrioritized, now: Date(),
+            let expiry = applyIncomingState(
+                sessionID: compositeID, evidence: evidence, now: now, allowsAnimation: !isReplacement,
+                wasQueueEmpty: wasQueueEmpty
+            )
+            reconcilePrioritizedPlacement(sessionID: compositeID, wasPrioritized: previous.isPrioritized, now: now,
                                           allowsAnimation: !isReplacement)
-            let turnOrigin: SessionState? = isReplacement ? nil : oldState
+            let turnOrigin: SessionState? = isReplacement ? nil : previous.state
             if source == .live, let updatedIndex = sessions.firstIndex(where: { $0.id == compositeID }),
-               Self.isNewTurn(old: turnOrigin, new: sessions[updatedIndex].state, event: event) {
+               priorSnooze?.countsLiveTurn(evidence)
+               ?? Self.isNewTurn(old: turnOrigin, new: sessions[updatedIndex].state, event: event) {
                 sessions[updatedIndex].turnCount += 1
             }
+            if previous.noteKey == nil, previous.isSnoozed, transition != .unchanged { snoozeDeadlinesDidChange() }
+            finishIncomingAttention(expiry, sessionID: compositeID, source: source,
+                                    wasSnoozed: previous.isSnoozed && !isReplacement, context: notificationContext)
             return true
         } else {
-            let now = Date()
+            let evidence = SnoozeWorkEvidence(
+                agent: agent, state: state, event: event, source: source, detailsChange: detailsChange,
+                bindingID: bindingID, hookStatus: hookStatus, previous: nil
+            )
             var session = Session(
                 agentSessionID: agentSessionID,
                 terminalSessionID: terminalSessionID,
@@ -1808,41 +2135,89 @@ final class SessionManager {
             session.gitBranch = gitBranch?.isEmpty == true ? nil : gitBranch
             session.gitRepoName = gitRepoName?.isEmpty == true ? nil : gitRepoName
             session.transcriptPath = transcriptPath?.isEmpty == true ? nil : transcriptPath
-            hydrateStoredConversationFields(for: &session)
+            session.remoteHost = remoteHost?.isEmpty == true ? nil : remoteHost
             session.details = detailsChange?.applied(to: session.details) ?? session.details
             session.recordBindingTurns(bindingID: bindingID, detailsChange: detailsChange)
-            hydrateDisposition(for: &session, event: event, source: source, bindingID: bindingID, now: now)
-            // Initialize the state-entry timestamp so the first observed state
-            // has a sensible reference (no transition fires for new sessions).
-            // For idle/permission this also seeds the Fair/Prio queue sort key
-            // (`lastBecameIdle`) — see `reorderForMode`.
-            switch session.state {
-            case .working, .compacting:
-                session.lastBecameWorking = now
-            case .idle, .permission:
-                session.lastBecameIdle = now
-            case .backburner:
-                break
-            }
-            session.remoteHost = remoteHost?.isEmpty == true ? nil : remoteHost
-            session.turnCount = source == .live && Self.isNewTurn(old: nil, new: session.state, event: event) ? 1 : 0
-            sessions.append(session)
-            refreshScriptedWindowGroups()
-            if let hookStatus { recordAppliedHookAddress(hookStatus, remoteHost: session.remoteHost) }
-            refreshBindings(at: sessions.count - 1, event: event, bindingID: bindingID, incoming: incomingIdentity)
-            // Reconcile against the stored (now-bound) element, not the local copy, so a
-            // focus event that arrived before this remote session existed can resolve.
-            reconcileFocus(forNewSession: sessions[sessions.count - 1])
-            synchronizeDisposition(session.disposition, sessionID: session.id, wakeState: state,
-                                   allowsAutomation: source == .live)
-
-            // Highlight immediately without waiting for the next app switch
-            focusNewKittySessionIfFrontmost(session)
-
-            logInfo(.session, "New session added: \(session.displayName)")
-            reorderNewSessionIfNeeded(sessionID: session.id)
+            let expiry = registerNewSession(session, evidence: evidence, hookStatus: hookStatus, now: now,
+                                            wasQueueEmpty: wasQueueEmpty)
+            finishIncomingAttention(expiry, sessionID: compositeID, source: source,
+                                    wasSnoozed: false, context: notificationContext,
+                                    observationTime: evidence.details.observedAt ?? now)
             return true
         }
+    }
+
+    private func finishIncomingAttention(
+        _ expiry: SnoozeExpiryBatch?,
+        sessionID: String,
+        source: StatusSource,
+        wasSnoozed: Bool,
+        context: HookNotificationContext?,
+        observationTime: Date? = nil
+    ) {
+        guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
+        if let expiry {
+            let excluded: Set<UUID> = if source != .live || !wasSnoozed {
+                [session.scriptID]
+            } else {
+                []
+            }
+            deliverSnoozeExpiry(expiry, excluding: excluded, hookDelivery: context?.delivery)
+        } else if source == .live, let context, context.previousState != session.state,
+                  let notification = SessionStateNotification(state: session.state) {
+            if let observationTime, let identity = session.noteKey,
+               sessions.contains(where: {
+                   $0.scriptID != session.scriptID && $0.noteKey == identity && $0.isCycleEligible
+                       && $0.state == session.state && $0.snoozeReminder?.state == session.state
+                       && observationTime <= ($0.snoozeReminder?.deliveredAt ?? .distantPast)
+               }) { return }
+            context.delivery.send(notification, for: session, from: self)
+        }
+    }
+
+    private func registerNewSession(
+        _ incoming: Session, evidence: SnoozeWorkEvidence, hookStatus: HooklinesinkerStatus?, now: Date,
+        wasQueueEmpty: Bool
+    ) -> SnoozeExpiryBatch? {
+        var session = incoming
+        hydrateStoredConversationFields(for: &session)
+        session.recordHookPhase(evidence.phase, attributed: evidence.hasAttributedPhase)
+        let priorSnooze = hydrateDisposition(for: &session, evidence: evidence, now: now)
+        // Seed the busy clock and queue sort key from the projected state because insertion skips the transition.
+        switch session.state {
+        case .working, .compacting:
+            session.lastBecameWorking = now
+        case .idle, .permission:
+            session.lastBecameIdle = now
+        case .backburner:
+            break
+        }
+        let isNewTurn = priorSnooze?.countsLiveTurn(evidence)
+            ?? Self.isNewTurn(old: nil, new: session.state, event: evidence.event)
+        session.turnCount = evidence.source == .live && isNewTurn ? 1 : 0
+        sessions.append(session)
+        refreshScriptedWindowGroups()
+        if let hookStatus { recordAppliedHookAddress(hookStatus, remoteHost: session.remoteHost) }
+        refreshBindings(at: sessions.count - 1, event: evidence.event,
+                        bindingID: hookStatus?.bindingId ?? evidence.bindingID,
+                        incoming: session.agentSessionIdentity)
+        // Reconcile using the stored session so any pane binding learned by refreshBindings is available.
+        reconcileFocus(forNewSession: sessions[sessions.count - 1])
+        let expiry: SnoozeExpiryBatch?
+        if let priorSnooze, priorSnooze.until <= now {
+            expiry = clearExpiredSnoozes(now: now, wasQueueEmpty: wasQueueEmpty)
+        } else {
+            synchronizeDisposition(session.disposition, sessionID: session.id, wakeState: evidence.state, now: now,
+                                   allowsAutomation: evidence.source == .live)
+            expiry = nil
+        }
+
+        // Update focus tracking now because an already-frontmost Kitty app has no new activation event.
+        focusNewKittySessionIfFrontmost(session)
+
+        logInfo(.session, "New session added: \(session.displayName)")
+        reorderNewSessionIfNeeded(sessionID: session.id)
+        return expiry
     }
 
     private func focusNewKittySessionIfFrontmost(_ session: Session) {
@@ -1888,12 +2263,22 @@ final class SessionManager {
     }
 
     @MainActor
-    func updateSessionState(
+    func testUpdateSessionState(
         sessionID: String,
         state: SessionState,
         now: Date = Date(),
         allowsAutomation: Bool = true
     ) {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let previous = sessions[index]
+        precondition(!previous.isSnoozed, "Use addOrUpdateSession for snoozed hook activity")
+        if state != .backburner, previous.state != .backburner || state != .idle {
+            let phase = SessionHookPhase(
+                state: state, source: .live, bindingID: previous.currentHookBinding?.id,
+                observation: BindingTurnObservation(turns: nil, observedAt: nil)
+            )
+            sessions[index].recordHookPhase(phase, attributed: true)
+        }
         updateSessionState(
             sessionID: sessionID, state: state, now: now,
             effects: TransitionEffects(allowsAutomation: allowsAutomation, allowsAnimation: true)
@@ -1910,6 +2295,7 @@ final class SessionManager {
     ) {
         guard let index = sessionIndex(for: sessionID, batch: batch) else { return }
         let oldState = sessions[index].state
+        sessions[index].preserveActualState()
         if state == .backburner || oldState == .backburner || state == .idle {
             var disposition = sessions[index].disposition
             if state == .backburner {
@@ -1919,7 +2305,7 @@ final class SessionManager {
                 disposition.backburner = nil
             }
             if !sessions[index].agentSessionIdentity.isPersistent {
-                sessions[index].transientDispositionOverrides.backburner = .set(disposition.backburner)
+                sessions[index].transientDispositionOverrides.setBackburner(disposition.backburner)
             }
             synchronizeDisposition(
                 disposition, sessionID: sessionID, wakeState: state, now: now,
@@ -2006,21 +2392,24 @@ final class SessionManager {
     }
 
     func removeSessionsByTerminalID(_ terminalSessionID: String, terminalType: TerminalType,
-                                    now: Date = Date()) {
+                                    now: Date? = nil) {
         guard !terminalSessionID.isEmpty else { return }
         let matching = sessions.filter {
             $0.terminalType == terminalType
                 && Session.matchesTerminalID($0.terminalSessionID, reportedID: terminalSessionID)
         }
         guard !matching.isEmpty else { return }
-        for session in matching {
-            removeSession(sessionID: session.id, now: now, refreshWindowGroups: false)
-        }
+        let now = now ?? currentSnoozeTime()
+        snoozeSchedulingBatch.withBatch({
+            for session in matching {
+                removeSession(sessionID: session.id, now: now, refreshWindowGroups: false)
+            }
+        }, flush: refreshSnoozeDeadline)
         refreshScriptedWindowGroups()
     }
 
-    func removeSession(sessionID: String, now: Date = Date()) {
-        removeSession(sessionID: sessionID, now: now, refreshWindowGroups: true)
+    func removeSession(sessionID: String, now: Date? = nil) {
+        removeSession(sessionID: sessionID, now: now ?? currentSnoozeTime(), refreshWindowGroups: true)
     }
 
     private func removeSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
@@ -2040,6 +2429,7 @@ final class SessionManager {
                 logInfo(.session, "Session removed: \(name)")
             }
             sessions.remove(at: index)
+            if session.noteKey == nil, session.isSnoozed { snoozeDeadlinesDidChange() }
             if refreshWindowGroups { refreshScriptedWindowGroups() }
         }
         if focusedSessionID == sessionID {
@@ -2056,8 +2446,8 @@ final class SessionManager {
     }
 
     /// Removes the row and hides its bindings from hydration until they report new activity.
-    func dismissSession(sessionID: String, now: Date = Date()) {
-        dismissSession(sessionID: sessionID, now: now, refreshWindowGroups: true)
+    func dismissSession(sessionID: String, now: Date? = nil) {
+        dismissSession(sessionID: sessionID, now: now ?? currentSnoozeTime(), refreshWindowGroups: true)
     }
 
     private func dismissSession(sessionID: String, now: Date, refreshWindowGroups: Bool) {
@@ -2083,10 +2473,10 @@ final class SessionManager {
     }
 
     /// Clears Juggler's rows only; `SessionReset` pairs it with clearing the ledger they hydrate from.
-    func clearAllSessions(now: Date = Date()) {
+    func clearAllSessions(now: Date? = nil) {
         sessionResetGeneration += 1
         endActivation()
-        commitInProgressBusyTime(now: now)
+        commitInProgressBusyTime(now: now ?? currentSnoozeTime())
         sessions.forEach { animationController.cancel(sessionID: $0.id) }
         sessions = []
         hookObservations.removeAll()
@@ -2102,25 +2492,35 @@ final class SessionManager {
         lastForwardCycle = nil
         cyclingState = .initial
         hiddenBindings.revealAll()
+        snoozeDeadlinesDidChange()
         logInfo(.session, "Cleared all sessions")
     }
 
-    func completeSessionReset(now: Date = Date()) {
-        clearAllSessions(now: now)
-        dispositionStore.clear()
+    func completeSessionReset(now: Date? = nil) {
+        withDispositionBatch {
+            clearAllSessions(now: now)
+            dispositionStore.clear()
+        }
     }
 
-    // The activator retries a stale cycle target; it must advance from the cycle's origin, not from no focus.
+    // A stale-target retry uses the cycle's origin when that session is still present and unsnoozed.
     private func cycleOriginToRestore(removedRow: Session?, wasActivationTarget: Bool) -> String? {
         guard wasActivationTarget, let step = lastCycleStep, let removedRow,
               removedRow.scriptID == step.targetID || removedRow.provisionalScriptID == step.targetID,
-              let originID = step.originID, let index = rowIndexForIdentity(originID) else { return nil }
+              let originID = step.originID, let index = rowIndexForIdentity(originID),
+              !sessions[index].isSnoozed else { return nil }
         return sessions[index].id
     }
 
     private func scriptIDForFocus(_ focusID: String?) -> UUID? {
         guard let focusID else { return nil }
         return (sessions.first { $0.id == focusID } ?? sessions.first { $0.matchesTerminalFocus(focusID) })?.scriptID
+    }
+
+    private func cycleOriginID(for focusID: String?) -> UUID? {
+        guard let id = scriptIDForFocus(focusID),
+              sessions.first(where: { $0.scriptID == id })?.isSnoozed == false else { return nil }
+        return id
     }
 
     /// Resolve the effective focus ID for cycling, consuming `lastActiveSessionID` as an anchor.
@@ -2166,8 +2566,8 @@ final class SessionManager {
 
     private func clearUnfocusedHiddenAnchor() {
         guard let anchor = lastActiveSessionID,
-              let session = sessions.first(where: { $0.id == anchor }), session.isHidden,
-              !isFocused(session) else { return }
+              let session = sessions.first(where: { $0.id == anchor }),
+              session.isSnoozed || (session.isHidden && !isFocused(session)) else { return }
         lastActiveSessionID = nil
     }
 
@@ -2208,7 +2608,7 @@ final class SessionManager {
 
         if let target = result.targetSession {
             recordCycleFocus(target.id)
-            let originID = scriptIDForFocus(effectiveFocusID)
+            let originID = cycleOriginID(for: effectiveFocusID)
             lastCycleStep = (target.scriptID, originID)
             lastForwardCycle = if let originID, originID != target.scriptID {
                 (target.scriptID, originID, now)
@@ -2221,16 +2621,17 @@ final class SessionManager {
         return result.targetSession
     }
 
-    @MainActor
-    func cycleBackToForwardOrigin(now: Date = Date()) -> Session? {
+    func cycleBackUndoStep(now: Date) -> (origin: Session, source: Session)? {
         guard let step = lastForwardCycle else { return nil }
         defer { lastForwardCycle = nil }
         guard now.timeIntervalSince(step.at) <= Self.cycleBackUndoWindow,
               let targetIndex = rowIndexForIdentity(step.targetID),
+              !sessions[targetIndex].isSnoozed,
               scriptIDForFocus(rememberedFocusID) == sessions[targetIndex].scriptID,
               let originIndex = rowIndexForIdentity(step.originID) else { return nil }
         let origin = sessions[originIndex]
-        guard !origin.isHidden, origin.state != .backburner else { return nil }
+        let source = sessions[targetIndex]
+        guard origin.isCycleUndoEligible else { return nil }
         lastActiveSessionID = nil
         lastCycleStep = (origin.scriptID, sessions[targetIndex].scriptID)
         recordCycleFocus(origin.id)
@@ -2240,7 +2641,7 @@ final class SessionManager {
             state: cyclingState
         )
         advanceColorIndex(by: -1)
-        return origin
+        return (origin, source)
     }
 
     func cycleBackward(wasTerminalFrontmost: Bool = true) -> Session? {
@@ -2271,7 +2672,7 @@ final class SessionManager {
 
         if let target = result.targetSession {
             recordCycleFocus(target.id)
-            lastCycleStep = (target.scriptID, scriptIDForFocus(effectiveFocusID))
+            lastCycleStep = (target.scriptID, cycleOriginID(for: effectiveFocusID))
         }
         return result.targetSession
     }
@@ -2293,8 +2694,11 @@ final class SessionManager {
         return baseName
     }
 
-    func backburnerSession(terminalSessionID: String, now: Date = Date()) {
-        updateSessionState(sessionID: terminalSessionID, state: .backburner, now: now)
+    func backburnerSession(terminalSessionID: String, now: Date? = nil) {
+        updateSessionState(
+            sessionID: terminalSessionID, state: .backburner, now: now ?? currentSnoozeTime(),
+            effects: TransitionEffects(allowsAutomation: true, allowsAnimation: true)
+        )
     }
 
     @discardableResult
@@ -2364,8 +2768,21 @@ final class SessionManager {
         return prepareJump(afterSendingOff: sessionID)
     }
 
-    func reactivateSession(terminalSessionID: String) {
-        updateSessionState(sessionID: terminalSessionID, state: .idle)
+    func reactivateSession(terminalSessionID: String, now: Date? = nil) {
+        guard let index = sessions.firstIndex(where: { $0.id == terminalSessionID }) else { return }
+        if sessions[index].isSnoozed {
+            setSessionSnooze(for: sessions[index], until: nil, now: now ?? currentSnoozeTime())
+        } else {
+            if !sessions[index].agentSessionIdentity.isPersistent {
+                sessions[index].transientDispositionOverrides.setSnooze(nil)
+                sessions[index].transientDispositionOverrides.setBackburner(nil)
+            }
+            guard sessions[index].isManuallyBackburnered else { return }
+            updateSessionState(
+                sessionID: terminalSessionID, state: .idle, now: now ?? currentSnoozeTime(),
+                effects: TransitionEffects(allowsAutomation: true, allowsAnimation: true)
+            )
+        }
     }
 
     @MainActor
@@ -2375,9 +2792,9 @@ final class SessionManager {
 
     @MainActor
     private func reactivateAllBackburnered(effects: TransitionEffects) {
-        dispositionStore.withBatch {
+        withDispositionBatch {
             dispositionStore.clearBackburners()
-            applyBatchState(.idle, to: sessions.filter { $0.state == .backburner }, effects: effects)
+            applyBatchState(.idle, to: sessions.filter(\.isManuallyBackburnered), effects: effects)
         }
     }
 
@@ -2404,9 +2821,9 @@ final class SessionManager {
     private func applyBatchState(_ state: SessionState, to selected: [Session], effects: TransitionEffects) {
         let ids = Self.batchInitiatorIDs(in: selected)
         guard !ids.isEmpty else { return }
-        let now = Date()
+        let now = currentSnoozeTime()
         let batch = makeDispositionBatch(for: selected)
-        dispositionStore.withBatch {
+        withDispositionBatch {
             dailyStats.withBatch {
                 for id in ids {
                     updateSessionState(sessionID: id, state: state, now: now, effects: effects, batch: batch)
@@ -2500,19 +2917,34 @@ extension SessionManager {
     }
 
     private func patchSessionsFromScript(_ selection: ScriptSelection, patch: ScriptSessionPatch) throws {
+        let now = currentSnoozeTime()
+        guard !patch.isEmpty, patch.backburnered == nil || !patch.snoozedUntil.isChanged else {
+            throw ScriptError.invalidRequest
+        }
+        if case let .set(until) = patch.snoozedUntil {
+            guard now.timeIntervalSinceReferenceDate.isFinite, ScriptTimestamp.isRepresentable(until),
+                  until > now else {
+                throw ScriptError.invalidRequest
+            }
+        }
         let selected = try selectForScript(selection)
+        let clearsAllSnoozes = selection == .all && patch.snoozedUntil == .clear
         let clearsAllBackburners = selection == .all && patch.backburnered == false
-        guard !selected.isEmpty || clearsAllBackburners else { return }
+        guard !selected.isEmpty || clearsAllBackburners || clearsAllSnoozes else { return }
 
         preserveScriptNavigation {
-            dispositionStore.withBatch {
+            withDispositionBatch {
                 dailyStats.withBatch {
                     nameStore.withBatch {
                         noteStore.withBatch {
                             if clearsAllBackburners {
                                 dispositionStore.clearBackburners()
                             }
-                            applyScriptedPatch(patch, to: selected)
+                            applyScriptedPatch(patch, to: selected, now: now,
+                                               clearsAllBackburners: clearsAllBackburners)
+                            if clearsAllSnoozes {
+                                dispositionStore.clearSnoozes()
+                            }
                         }
                     }
                 }
@@ -2526,12 +2958,16 @@ extension SessionManager {
         let transientOverrides: TransientDispositionOverrides
     }
 
-    private func applyScriptedPatch(_ patch: ScriptSessionPatch, to selected: [Session]) {
+    private func applyScriptedPatch(
+        _ patch: ScriptSessionPatch, to selected: [Session], now: Date, clearsAllBackburners: Bool
+    ) {
         let ids = Self.batchInitiatorIDs(in: selected)
         guard !ids.isEmpty else { return }
 
-        if patch.backburnered != nil || patch.isHidden != nil || patch.isPrioritized != nil {
-            applyScriptedDispositions(patch, initiatorIDs: ids, selected: selected, now: Date())
+        if patch.backburnered != nil || patch.isHidden != nil || patch.isPrioritized != nil || patch.snoozedUntil
+            .isChanged {
+            applyScriptedDispositions(patch, initiatorIDs: ids, selected: selected, now: now,
+                                      clearsAllBackburners: clearsAllBackburners)
         }
         patch.customName.ifChanged { customName in
             for id in ids {
@@ -2550,12 +2986,15 @@ extension SessionManager {
         _ patch: ScriptSessionPatch,
         initiatorIDs: [String],
         selected: [Session],
-        now: Date
+        now: Date,
+        clearsAllBackburners: Bool
     ) {
         let batch = makeDispositionBatch(for: selected)
         for id in initiatorIDs {
             guard let index = sessionIndex(for: id, batch: batch) else { continue }
-            let resolved = resolvedScriptedDisposition(patch, for: sessions[index], now: now, batch: batch)
+            let resolved = resolvedScriptedDisposition(
+                patch, for: sessions[index], now: now, batch: batch, clearsAllBackburners: clearsAllBackburners
+            )
             if !sessions[index].agentSessionIdentity.isPersistent {
                 sessions[index].transientDispositionOverrides = resolved.transientOverrides
             }
@@ -2575,7 +3014,8 @@ extension SessionManager {
         _ patch: ScriptSessionPatch,
         for session: Session,
         now: Date,
-        batch: DispositionBatch
+        batch: DispositionBatch,
+        clearsAllBackburners: Bool
     ) -> ResolvedScriptedDisposition {
         var disposition = session.disposition
         var overrides = session.transientDispositionOverrides
@@ -2586,14 +3026,25 @@ extension SessionManager {
                 if disposition.backburner == nil {
                     disposition.backburner = backburnerDisposition(for: session, now: now, batch: batch)
                 }
-                overrides.backburner = .set(disposition.backburner)
+                overrides.setBackburner(disposition.backburner)
             } else {
-                if disposition.backburner != nil || session.state == .backburner {
+                if session.isManuallyBackburnered {
                     disposition.backburner = nil
                     wakeState = .idle
                 }
-                overrides.backburner = .set(nil)
+                overrides.setBackburner(nil)
+                if !clearsAllBackburners {
+                    disposition.snooze = nil
+                    overrides.setSnooze(nil)
+                }
             }
+        }
+        patch.snoozedUntil.ifChanged { until in
+            let snooze = until.map {
+                snoozeDisposition(until: $0, rows: dispositionRows(for: session, batch: batch), now: now)
+            }
+            disposition.snooze = snooze
+            overrides.setSnooze(snooze)
         }
         if let isHidden = patch.isHidden {
             disposition.isHidden = isHidden
@@ -2613,17 +3064,19 @@ extension SessionManager {
     private func dismissSessionsFromScript(_ selection: ScriptSelection) throws {
         let selected = try selectForScript(selection)
         guard !selected.isEmpty else { return }
-        let now = Date()
+        let now = currentSnoozeTime()
 
         preserveScriptNavigation {
-            hiddenBindings.withBatch {
-                dailyStats.withBatch {
-                    for session in selected {
-                        dismissSession(sessionID: session.id, now: now, refreshWindowGroups: false)
+            snoozeSchedulingBatch.withBatch({
+                hiddenBindings.withBatch {
+                    dailyStats.withBatch {
+                        for session in selected {
+                            dismissSession(sessionID: session.id, now: now, refreshWindowGroups: false)
+                        }
+                        refreshScriptedWindowGroups()
                     }
-                    refreshScriptedWindowGroups()
                 }
-            }
+            }, flush: refreshSnoozeDeadline)
         }
     }
 

@@ -3,6 +3,7 @@ enum SessionRowAction: String, CaseIterable {
     case note
     case hide
     case prio
+    case snooze
 
     static func storageValue(for action: SessionRowAction?) -> String {
         action?.rawValue ?? "none"
@@ -22,6 +23,7 @@ enum SessionRowAction: String, CaseIterable {
         case .note: "Note"
         case .hide: "Hide"
         case .prio: "Prio"
+        case .snooze: "Snooze"
         }
     }
 
@@ -31,6 +33,7 @@ enum SessionRowAction: String, CaseIterable {
         case .note: session.note == nil ? "text.bubble" : "text.bubble.fill"
         case .hide: session.isHidden ? "eye" : "eye.slash"
         case .prio: session.isPrioritized ? "flag.fill" : "flag"
+        case .snooze: session.isSnoozed ? "clock.fill" : "clock"
         }
     }
 
@@ -40,6 +43,7 @@ enum SessionRowAction: String, CaseIterable {
         case .note: session.note == nil ? "Add note" : "Edit note"
         case .hide: session.isHidden ? "Unhide session" : "Hide session"
         case .prio: session.isPrioritized ? "Unprioritize session" : "Prioritize session"
+        case .snooze: session.isSnoozed ? "Edit snooze…" : "Snooze…"
         }
     }
 }

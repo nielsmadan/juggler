@@ -9,6 +9,7 @@ final class SessionMenuController {
         case menu
         case rename
         case note
+        case snooze
     }
 
     enum KeyDisposition: Equatable {
@@ -18,13 +19,14 @@ final class SessionMenuController {
         case passThrough
     }
 
-    static let actions: [SessionRowAction] = [.prio, .hide, .rename, .note]
+    static let actions: [SessionRowAction] = [.prio, .hide, .rename, .note, .snooze]
 
     let target: Session
     let sessionName: String
     private(set) var mode: Mode = .menu
     private(set) var isClosed = false
     private(set) var pendingActivation: Task<Void, Never>?
+    private(set) var snoozeEditor: SnoozeEditorPresentation?
     private let sessionManager: SessionManager
     private let queueOrderMode: () -> QueueOrderMode
     private let activator: SessionActivator
@@ -50,12 +52,18 @@ final class SessionMenuController {
     }
 
     static func isSameConversation(_ session: Session, as target: Session) -> Bool {
-        guard let key = target.noteKey else { return session.id == target.id }
+        guard let key = target.noteKey else {
+            return session.scriptID == target.scriptID || session.provisionalScriptID == target.scriptID
+        }
         return session.noteKey == key
     }
 
     var session: Session? {
         sessionManager.sessionForEditor(target)
+    }
+
+    var snoozeDeadline: Date? {
+        snoozeEditor?.currentDeadline(sessionManager: sessionManager)
     }
 
     var acceptsShortcuts: Bool {
@@ -89,6 +97,13 @@ final class SessionMenuController {
             mode = .rename
         case .note:
             mode = .note
+        case .snooze:
+            snoozeEditor = SnoozeEditorPresentation(
+                target: session,
+                resetGeneration: sessionManager.sessionResetGeneration,
+                currentTime: sessionManager.currentSnoozeTime
+            )
+            mode = .snooze
         }
     }
 
@@ -100,7 +115,7 @@ final class SessionMenuController {
     func save(_ draft: String) {
         guard !isClosed else { return }
         switch mode {
-        case .menu:
+        case .menu, .snooze:
             return
         case .rename:
             guard let session else { return closeAsUnavailable() }
@@ -109,6 +124,50 @@ final class SessionMenuController {
         case .note:
             guard sessionManager.updateNote(for: target, note: draft) else { return closeAsUnavailable() }
             close()
+        }
+    }
+
+    @discardableResult
+    func saveSnooze(
+        _ choice: SnoozeChoice, for editor: SnoozeEditorPresentation, now: Date
+    ) -> SnoozeSaveResult {
+        guard !isClosed, mode == .snooze, snoozeEditor === editor else { return .unavailable }
+        let result = editor.save(choice, now: now, sessionManager: sessionManager)
+        switch result {
+        case .invalidDate: break
+        case .unavailable: closeAsUnavailable()
+        case .saved:
+            close()
+            if choice.deadline != nil { advanceAfterSnooze(editor) }
+        }
+        return result
+    }
+
+    private static func focusedSnoozedRow(for editor: SnoozeEditorPresentation,
+                                          in manager: SessionManager) -> Session? {
+        guard manager.sessionResetGeneration == editor.resetGeneration,
+              let focused = manager.focusedTrackedSession, focused.isSnoozed else { return nil }
+        let target = manager.sessionForEditor(editor.target) ?? editor.target
+        return isSameConversation(focused, as: target) ? focused : nil
+    }
+
+    private func advanceAfterSnooze(_ editor: SnoozeEditorPresentation) {
+        guard UserDefaults.standard.bool(forKey: AppStorageKeys.goToNextOnBackburner),
+              Self.focusedSnoozedRow(for: editor, in: sessionManager) != nil else { return }
+        pendingActivation = Task { [sessionManager, activator, showBeacon] in
+            var source: Session?
+            let outcome = await activator.activateFirstAvailable(trigger: .hotkey, presentation: .failureOnly) {
+                guard sessionManager.sessionResetGeneration == editor.resetGeneration else { return nil }
+                if let source {
+                    guard let current = sessionManager.sessionForEditor(source), current.isSnoozed else { return nil }
+                    return sessionManager.focusNextSession(afterSendingOff: current.id)
+                }
+                guard let focused = Self.focusedSnoozedRow(for: editor, in: sessionManager) else { return nil }
+                source = focused
+                guard sessionManager.prepareJump(afterSendingOff: focused.id) != nil else { return nil }
+                return sessionManager.focusNextSession(afterSendingOff: focused.id)
+            }
+            if case .unavailable = outcome, source != nil { showBeacon("Snoozed") }
         }
     }
 
@@ -138,7 +197,9 @@ final class SessionMenuController {
     func apply(_ disposition: KeyDisposition) {
         switch disposition {
         case .close: close()
-        case .back: mode = .menu
+        case .back:
+            dismissSnoozeEditor()
+            mode = .menu
         case .swallow, .passThrough: break
         }
     }
@@ -146,7 +207,13 @@ final class SessionMenuController {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        dismissSnoozeEditor()
         onClose(self)
+    }
+
+    private func dismissSnoozeEditor() {
+        snoozeEditor?.dismiss()
+        snoozeEditor = nil
     }
 
     private func closeAsUnavailable() {

@@ -39,9 +39,47 @@ final class ShortcutCenter {
         displayName: "Session Monitor"
     )
 
-    static let migrations: [ShortcutMigration] = [
-        .renameAction(context: "global", from: "editNote", to: "sessionMenu")
-    ]
+    static func makeRegistry(
+        contexts: [AnyShortcutContext], defaults: UserDefaults = .standard
+    ) -> ShortcutRegistry {
+        let registry = ShortcutRegistry(
+            contexts: contexts,
+            migrations: [
+                .renameAction(context: "global", from: "editNote", to: "sessionMenu"),
+                .custom { state in
+                    guard !defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut) else { return }
+                    preserveExistingSnoozeConflicts(in: &state)
+                }
+            ],
+            store: UserDefaultsStore(defaults: defaults)
+        )
+        if defaults.bool(forKey: AppStorageKeys.migratedSnoozeShortcut) {
+            registry.flushPendingSave()
+        } else if registry.reload() {
+            defaults.set(true, forKey: AppStorageKeys.migratedSnoozeShortcut)
+        }
+        return registry
+    }
+
+    private static func preserveExistingSnoozeConflicts(in state: inout RawState) {
+        let snooze = SessionListAction.snooze.rawValue
+        guard state.overrides["sessionList"]?[snooze] == nil,
+              case let .discrete(binding)? = SessionListAction.snooze.definition.defaultShortcuts.first,
+              let step = binding.steps.first else { return }
+        let existing = [
+            ("global", GlobalAction.allCases.map(\.rawValue)),
+            ("sessionList", SessionListAction.allCases.filter { $0 != .snooze }.map(\.rawValue)),
+            ("sessionMonitor", SessionMonitorAction.allCases.map(\.rawValue))
+        ].flatMap { context, actions in
+            actions.flatMap { state.overrides[context]?[$0] ?? [] }
+        }
+        if existing.contains(where: { shortcut in
+            if case let .discrete(shortcut) = shortcut { return shortcut.steps.first == step }
+            return false
+        }) {
+            state.overrides["sessionList", default: [:]][snooze] = []
+        }
+    }
 
     let registry: ShortcutRegistry
     let hintPresenter: ShortcutHintPresenter
@@ -51,10 +89,7 @@ final class ShortcutCenter {
     private var didStart = false
 
     private init() {
-        let registry = ShortcutRegistry(
-            contexts: [globalContext, sessionListContext, sessionMonitorContext],
-            migrations: Self.migrations
-        )
+        let registry = Self.makeRegistry(contexts: [globalContext, sessionListContext, sessionMonitorContext])
         self.registry = registry
         hintPresenter = ShortcutHintPresenter(registry: registry)
     }

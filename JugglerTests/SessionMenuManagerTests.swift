@@ -10,6 +10,7 @@ struct SessionMenuManagerTests {
     private let escape = UInt16(kVK_Escape)
     private let keyC = UInt16(kVK_ANSI_C)
     private let keyX = UInt16(kVK_ANSI_X)
+    private let snoozeNow = TestFixtures.date("2026-12-20T12:00:00Z")
 
     private func session(_ id: String, conversation: String = "") -> Session {
         Session(
@@ -113,7 +114,8 @@ struct SessionMenuManagerTests {
         (RowActionShortcut.monitor(.toggleSelectedPrioritized), SessionRowAction.prio),
         (.monitor(.toggleSelectedHidden), .hide),
         (.list(.rename), .rename),
-        (.list(.editNote), .note)
+        (.list(.editNote), .note),
+        (.list(.snooze), .snooze)
     ])
     func monitorShortcutsDriveTheMatchingAction(shortcut: RowActionShortcut, action: SessionRowAction) throws {
         let sessionManager = focusedManager([session("focused")], focused: "focused")
@@ -126,6 +128,7 @@ struct SessionMenuManagerTests {
         case .hide: #expect(sessionManager.sessions[0].isHidden)
         case .rename: #expect(controller.mode == .rename)
         case .note: #expect(controller.mode == .note)
+        case .snooze: #expect(controller.mode == .snooze)
         }
     }
 
@@ -251,6 +254,192 @@ struct SessionMenuManagerTests {
         #expect(menu.controller == nil)
     }
 
+    @Test func snoozeOpensAnEmptyEditorAndEscapeReturnsWithoutChangingState() throws {
+        let sessionManager = focusedManager([session("focused")], focused: "focused")
+        let menu = menu(sessionManager)
+        let controller = try openController(menu)
+
+        controller.perform(.list(.snooze))
+        let editor = try #require(controller.snoozeEditor)
+        #expect(controller.mode == .snooze)
+        #expect(editor.draft.text == "")
+        #expect(!controller.acceptsShortcuts)
+        controller.perform(.list(.snooze))
+        #expect(controller.snoozeEditor === editor)
+        #expect(controller.keyDisposition(keyCode: UInt16(kVK_Return), modifiers: [], isRepeat: false,
+                                          hasMarkedText: false) == .passThrough)
+        controller.apply(controller.keyDisposition(keyCode: escape, modifiers: [], isRepeat: false,
+                                                   hasMarkedText: false))
+        #expect(controller.mode == .menu)
+        #expect(controller.acceptsShortcuts)
+        #expect(!editor.isActive)
+        #expect(sessionManager.sessions[0].state == .idle)
+        #expect(controller.saveSnooze(.until(snoozeNow + 60), for: editor, now: snoozeNow) == .unavailable)
+    }
+
+    @Test(arguments: [false, true])
+    func snoozeSaveUsesTheBackburnerJumpPreference(goToNext: Bool) async throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner, AppStorageKeys.queueOrderMode)
+        defer { restore() }
+        UserDefaults.standard.set(goToNext, forKey: AppStorageKeys.goToNextOnBackburner)
+        UserDefaults.standard.set("fair", forKey: AppStorageKeys.queueOrderMode)
+        let sessionManager = focusedManager([session("first"), session("focused")], focused: "focused")
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(
+            sessionManager: sessionManager, registry: registry, presentBeacon: { _, _, _, _ in }
+        )
+        let menu = menu(sessionManager, activator: activator)
+        let controller = try openController(menu)
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        let deadline = snoozeNow + 3600
+
+        #expect(controller.saveSnooze(.until(deadline), for: editor, now: snoozeNow) == .saved)
+        #expect(menu.controller == nil)
+        #expect(!editor.isActive)
+        await controller.pendingActivation?.value
+        #expect(sessionManager.sessions.first { $0.id == "focused" }?.snoozedUntil == deadline)
+        #expect(await bridge.recordedActivationCalls() == (goToNext ? ["first"] : []))
+    }
+
+    @Test func openingAnActiveSnoozeStartsWithClearAndClearDoesNotJump() async throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.goToNextOnBackburner)
+        let sessionManager = focusedManager([session("first"), session("focused")], focused: "focused")
+        let target = try #require(sessionManager.sessions.last)
+        #expect(sessionManager.setSessionSnooze(for: target, until: snoozeNow + 3600, now: snoozeNow))
+        let controller = try openController(menu(sessionManager))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+
+        #expect(editor.draft.text == "Clear snooze")
+        let choice = try #require(editor.draft.choiceForSubmission(now: snoozeNow))
+        #expect(choice == .clear)
+        #expect(controller.saveSnooze(choice, for: editor, now: snoozeNow) == .saved)
+        #expect(controller.isClosed)
+        #expect(controller.pendingActivation == nil)
+        #expect(sessionManager.sessions.first { $0.id == "focused" }?.state == .idle)
+        #expect(sessionManager.sessions.first { $0.id == "focused" }?.snoozedUntil == nil)
+    }
+
+    @Test func invalidDeadlineKeepsTheEditorOpenAndTypingReschedulesTheConversation() throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
+        defer { restore() }
+        UserDefaults.standard.set(false, forKey: AppStorageKeys.goToNextOnBackburner)
+        let sessionManager = focusedManager([session("focused", conversation: "first")], focused: "focused")
+        let target = sessionManager.sessions[0]
+        #expect(sessionManager.setSessionSnooze(for: target, until: snoozeNow + 1800, now: snoozeNow))
+        let menu = menu(sessionManager)
+        let controller = try openController(menu)
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        editor.draft.updateText("2 hours", now: snoozeNow)
+        let choice = try #require(editor.draft.choiceForSubmission(now: snoozeNow + 60))
+
+        #expect(controller.saveSnooze(.until(snoozeNow), for: editor, now: snoozeNow) == .invalidDate)
+        #expect(menu.controller === controller)
+        #expect(sessionManager.sessions[0].snoozedUntil == snoozeNow + 1800)
+        #expect(controller.saveSnooze(choice, for: editor, now: snoozeNow + 60) == .saved)
+        #expect(sessionManager.sessions[0].snoozedUntil == snoozeNow + 7200)
+        #expect(sessionManager.sessions[0].disposition.snooze?.setAt == snoozeNow + 60)
+    }
+
+    @Test func offlineSaveTargetsTheOriginalConversationWithoutJumpingFromItsReplacement() throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.goToNextOnBackburner)
+        let sessionManager = focusedManager([session("pane", conversation: "first"), session("next")], focused: "pane")
+        let controller = try openController(menu(sessionManager))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        sessionManager.testSetSessions([session("pane", conversation: "replacement"), session("next")])
+
+        #expect(controller.saveSnooze(.until(snoozeNow + 3600), for: editor, now: snoozeNow) == .saved)
+        #expect(controller.pendingActivation == nil)
+        #expect(sessionManager.sessions[0].state == .idle)
+        #expect(sessionManager.dispositionStore.disposition(for: .init(agent: "codex", agentSessionID: "first"))
+            .snooze?.until == snoozeNow + 3600)
+    }
+
+    @Test func snoozeAdvanceRevalidatesTheOriginalFocusWhenItsTaskStarts() async throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.goToNextOnBackburner)
+        let sessionManager = focusedManager([session("pane", conversation: "first"), session("other")], focused: "pane")
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(
+            sessionManager: sessionManager, registry: registry, presentBeacon: { _, _, _, _ in }
+        )
+        let controller = try openController(menu(sessionManager, activator: activator))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+
+        #expect(controller.saveSnooze(.until(snoozeNow + 3600), for: editor, now: snoozeNow) == .saved)
+        let advance = try #require(controller.pendingActivation)
+        sessionManager.testSetFocusedSessionID("other")
+        await advance.value
+
+        #expect(sessionManager.focusedSessionID == "other")
+        #expect(await bridge.recordedActivationCalls().isEmpty)
+    }
+
+    @Test func snoozeFollowsRelocationAndJumpsFromTheNewLiveFocusedRow() async throws {
+        let restore = preserveDefaults(AppStorageKeys.goToNextOnBackburner, AppStorageKeys.queueOrderMode)
+        defer { restore() }
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.goToNextOnBackburner)
+        UserDefaults.standard.set("fair", forKey: AppStorageKeys.queueOrderMode)
+        let sessionManager = focusedManager([], focused: "pane")
+        let server = HookServer(sessionManager: sessionManager, terminalBridgeRegistry: TerminalBridgeRegistry())
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", sessionID: "conversation", terminalSessionID: "pane"
+        ))
+        let registry = TerminalBridgeRegistry()
+        let bridge = SessionActivatorMockBridge()
+        await registry.register(bridge, for: .iterm2)
+        let activator = SessionActivator(
+            sessionManager: sessionManager, registry: registry, presentBeacon: { _, _, _, _ in }
+        )
+        let controller = try openController(menu(sessionManager, activator: activator))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "binding", agent: "codex", observedAt: "2026-09-04T12:00:01Z",
+            sessionID: "conversation", terminalSessionID: "moved"
+        ))
+        await server.handleStatusForTesting(TestFixtures.statusJSON(
+            bindingId: "replacement", agent: "codex", observedAt: "2026-09-04T12:00:02Z",
+            sessionID: "replacement", terminalSessionID: "pane"
+        ))
+        sessionManager.testSetFocusedSessionID("moved")
+
+        #expect(controller.saveSnooze(.until(snoozeNow + 3600), for: editor, now: snoozeNow) == .saved)
+        await controller.pendingActivation?.value
+        #expect(sessionManager.sessions.first { $0.id == "moved" }?.snoozedUntil == snoozeNow + 3600)
+        #expect(sessionManager.sessions.first { $0.id == "pane" }?.state == .idle)
+        #expect(await bridge.recordedActivationCalls() == ["pane"])
+        await server.stop()
+    }
+
+    @Test func resetInvalidatesAnOpenSnoozeEditor() throws {
+        let sessionManager = focusedManager([session("pane", conversation: "first")], focused: "pane")
+        var beacons: [String] = []
+        let controller = try openController(menu(sessionManager, beacons: { beacons.append($0) }))
+        controller.perform(.snooze)
+        let editor = try #require(controller.snoozeEditor)
+        sessionManager.completeSessionReset(now: snoozeNow)
+        sessionManager.testSetSessions([session("pane", conversation: "first")])
+
+        #expect(controller.saveSnooze(.until(snoozeNow + 3600), for: editor, now: snoozeNow) == .unavailable)
+        #expect(controller.isClosed)
+        #expect(beacons == ["Session No Longer Available"])
+        #expect(sessionManager.dispositionStore.dispositions.isEmpty)
+    }
+
     @Test func noteStaysWithTheConversationWhenAnotherTakesOverThePane() throws {
         let notes = SessionNoteStore(defaults: TestDefaults.fresh("notes"))
         let sessionManager = focusedManager([session("pane", conversation: "first")], focused: "pane",
@@ -345,6 +534,29 @@ struct SessionMenuManagerTests {
         #expect(SessionMenuPanel.textEditingAction(characters: "z", modifiers: [.command, .shift])
             == Selector(("redo:")))
         #expect(SessionMenuPanel.textEditingAction(characters: "q", modifiers: .command) == nil)
+    }
+
+    @Test func snoozeFieldInterpretsOnlyUnmodifiedNavigationAndConfirmationCommands() {
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.moveDown(_:)), modifiers: .numericPad,
+                                                isRepeat: true, hasMarkedText: false) == .move(1))
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.moveUp(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: false) == .move(-1))
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.insertNewline(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: false) == .submit)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.insertNewline(_:)), modifiers: [],
+                                                isRepeat: true, hasMarkedText: false) == .consume)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.cancelOperation(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: false) == .cancel)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.cancelOperation(_:)), modifiers: [],
+                                                isRepeat: true, hasMarkedText: false) == .consume)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.moveUp(_:)), modifiers: .shift,
+                                                isRepeat: false, hasMarkedText: false) == nil)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.insertNewline(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: true) == nil)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.moveDown(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: true) == nil)
+        #expect(SnoozeEditorCommand.interpreted(#selector(NSResponder.insertTab(_:)), modifiers: [],
+                                                isRepeat: false, hasMarkedText: false) == nil)
     }
 
     @Test func pressingTheShortcutAgainClosesTheMenu() throws {
@@ -484,13 +696,15 @@ struct SessionMenuManagerTests {
         let registry = ShortcutRegistry(contexts: [list, monitor], store: MemoryShortcutStore())
 
         list.setShortcuts([Shortcut("n")], for: .editNote)
+        list.setShortcuts([Shortcut("t")], for: .snooze)
         monitor.setShortcuts([Shortcut("u")], for: .toggleSelectedPrioritized)
 
         #expect(SessionRowAction.allCases.map { $0.shortcutDisplayString(list: list, monitor: monitor) } == [
             Shortcut("r").displayString,
             Shortcut("n").displayString,
             Shortcut("e").displayString,
-            Shortcut("u").displayString
+            Shortcut("u").displayString,
+            Shortcut("t").displayString
         ])
         withExtendedLifetime(registry) {}
     }

@@ -29,8 +29,8 @@ struct HiddenSectionAnimationTests {
     @Test func hideUnhideCancelsBothAnimationDirections() {
         let manager = TestFixtures.isolatedSessionManager()
         manager.testSetSessions([makeSession("down"), makeSession("up", state: .working)])
-        manager.updateSessionState(sessionID: "down", state: .working)
-        manager.updateSessionState(sessionID: "up", state: .idle)
+        manager.testUpdateSessionState(sessionID: "down", state: .working)
+        manager.testUpdateSessionState(sessionID: "up", state: .idle)
         #expect(manager.animationController.downAnimation?.sessionID == "down")
         #expect(manager.animationController.upAnimation?.sessionID == "up")
         manager.setSessionHidden(sessionID: "down", isHidden: true)
@@ -47,7 +47,7 @@ struct HiddenSectionAnimationTests {
     @Test func replacementCancelsOldTransitionWithoutAnimatingTheNewConversation() {
         let manager = TestFixtures.isolatedSessionManager()
         manager.testSetSessions([makeSession("row")])
-        manager.updateSessionState(sessionID: "row", state: .working)
+        manager.testUpdateSessionState(sessionID: "row", state: .working)
         #expect(manager.animationController.downAnimation?.sessionID == "row")
         manager.addOrUpdateSession(
             agentSessionID: "replacement", terminalSessionID: "row", projectPath: "/test",

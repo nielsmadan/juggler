@@ -66,6 +66,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppStorageKeys.statsBarColorGreen) private var statsBarColorGreen = 165.0
     @AppStorage(AppStorageKeys.statsBarColorBlue) private var statsBarColorBlue = 0.0
     @AppStorage(AppStorageKeys.goToNextOnBackburner) private var goToNextOnBackburner = true
+    @AppStorage(AppStorageKeys.clearSnoozeOnBusy) private var clearSnoozeOnBusy = true
     private var rowSlotSettings = RowSlotSettings()
     @AppStorage(AppStorageKeys.monitorReplaceHomeWithTilde) private var monitorReplaceHomeWithTilde = false
     private var rowActionSettings = RowActionSettings()
@@ -224,6 +225,11 @@ struct GeneralSettingsView: View {
 
             Section("Backburner") {
                 Toggle("Go to next session on backburner", isOn: $goToNextOnBackburner)
+                SettingWithDescription(
+                    description: "When off, the snooze stays scheduled through work until its deadline."
+                ) {
+                    Toggle("Clear snooze when session starts working", isOn: $clearSnoozeOnBusy)
+                }
             }
 
             Section("Sessions") {

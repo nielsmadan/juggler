@@ -4,6 +4,7 @@ nonisolated struct ScriptSession: Encodable, Sendable {
     let id: UUID
     let agent: String
     let state: String
+    let snoozedUntil: String?
     let isHidden: Bool
     let isPrioritized: Bool
     let isFocused: Bool
@@ -31,6 +32,7 @@ extension ScriptSession {
         case .backburner: "backburner"
         case .compacting: "compacting"
         }
+        snoozedUntil = session.snoozedUntil.map(ScriptTimestamp.format)
         isHidden = session.isHidden
         isPrioritized = session.isPrioritized
         self.isFocused = isFocused
@@ -135,10 +137,11 @@ nonisolated struct ScriptSessionPatch: Equatable, Sendable {
     var isPrioritized: Bool?
     var customName: ScriptOptionalPatch<String> = .unchanged
     var note: ScriptOptionalPatch<String> = .unchanged
+    var snoozedUntil: ScriptOptionalPatch<Date> = .unchanged
 
     var isEmpty: Bool {
         backburnered == nil && isHidden == nil && isPrioritized == nil
-            && !customName.isChanged && !note.isChanged
+            && !customName.isChanged && !note.isChanged && !snoozedUntil.isChanged
     }
 }
 
@@ -179,4 +182,48 @@ nonisolated enum ScriptResponse: Sendable {
 nonisolated enum ScriptError: Error, Equatable {
     case invalidRequest
     case staleSessions
+}
+
+nonisolated enum ScriptTimestamp {
+    private static let wireRange: ClosedRange<Date>? = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        guard let first = formatter.date(from: "0001-01-01T00:00:00.000Z"),
+              let last = formatter.date(from: "9999-12-31T23:59:59.999Z") else { return nil }
+        return first ... last
+    }()
+
+    static func isRepresentable(_ date: Date) -> Bool {
+        date.timeIntervalSinceReferenceDate.isFinite && wireRange?.contains(date) == true
+    }
+
+    static func parse(_ text: String) -> Date? {
+        let pattern = #"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"#
+        guard text.range(of: pattern, options: .regularExpression) == text.startIndex ..< text.endIndex else {
+            return nil
+        }
+        let dateParts = text.prefix(10).split(separator: "-").compactMap { Int($0) }
+        guard dateParts.count == 3, dateParts[0] > 0 else { return nil }
+        let year = dateParts[0]
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard dateParts[2] <= days[dateParts[1] - 1] else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if text.contains(".") {
+            formatter.formatOptions.insert(.withFractionalSeconds)
+        }
+        guard let date = formatter.date(from: text), isRepresentable(date) else { return nil }
+        return date
+    }
+
+    @MainActor private static let formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter
+    }()
+
+    @MainActor
+    static func format(_ date: Date) -> String {
+        formatter.string(from: date)
+    }
 }

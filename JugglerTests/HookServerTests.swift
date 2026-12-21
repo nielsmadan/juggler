@@ -2947,7 +2947,7 @@ struct HookServerBindingRelocationTests {
         #expect(target.agentSessionID == "other")
         manager.revealCycledSessionInMonitor(target)
         let reveal = try #require(manager.monitorReveal)
-        manager.updateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
+        manager.testUpdateSessionState(sessionID: origin.id, state: .working, allowsAutomation: false)
         if movingOrigin {
             await server.handleStatusForTesting(status(newTerminal, at: 2, phase: "working"))
             await server.handleStatusForTesting(status(
@@ -2961,7 +2961,9 @@ struct HookServerBindingRelocationTests {
         }
         #expect(manager.monitorReveal == reveal)
         #expect(manager.session(for: reveal)?.scriptID == target.scriptID)
-        #expect(manager.cycleBackToForwardOrigin(now: now + 1)?.scriptID == origin.scriptID)
+        let step = try #require(manager.cycleBackUndoStep(now: now + 1))
+        #expect(step.origin.scriptID == origin.scriptID)
+        #expect(step.source.scriptID == target.scriptID)
         await server.stop()
     }
 
@@ -2995,7 +2997,7 @@ struct HookServerBindingRelocationTests {
         let now = Date()
         #expect(manager.cycleForward(now: now)?.agentSessionID == "target")
         await server.handleStatusForTesting(status(newTerminal, at: 1))
-        #expect(manager.cycleBackToForwardOrigin(now: now + 1) == nil)
+        #expect(manager.cycleBackUndoStep(now: now + 1) == nil)
         #expect(manager.sessions.first { $0.id == origin.id }?.agentSessionID == "conversation")
         await server.stop()
     }

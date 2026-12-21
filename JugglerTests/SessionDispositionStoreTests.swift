@@ -139,6 +139,60 @@ struct SessionDispositionStoreTests {
         #expect(SessionDispositionStore(defaults: defaults).disposition(for: key) == expected)
     }
 
+    @Test(arguments: [
+        #"{"until":"invalid","setAt":0,"wasAwaitingUser":true}"#,
+        #"{"until":20,"setAt":20,"wasAwaitingUser":true}"#,
+        #"{"until":10,"setAt":20,"wasAwaitingUser":true}"#,
+        #"{"until":20,"setAt":0,"wasAwaitingUser":true,"turnsByBinding":{"b":"wrong"}}"#
+    ])
+    func malformedSnoozeDoesNotDiscardOtherDispositionFields(json: String) throws {
+        let payload = """
+        {"isHidden":true,"isPrioritized":true,"snooze":\(json)}
+        """
+        let decoded = try JSONDecoder().decode(SessionDisposition.self, from: Data(payload.utf8))
+        #expect(decoded == .init(isHidden: true, isPrioritized: true))
+    }
+
+    @Test func timedAndManualIntentAreMutuallyExclusiveOnDecodeAndMutation() throws {
+        let when = Date(timeIntervalSinceReferenceDate: 0)
+        let manual = BackburnerDisposition(wasAwaitingUser: true, backburneredAt: when)
+        let timed = SnoozeDisposition(until: when + 100, setAt: when, wasAwaitingUser: false)
+        var disposition = SessionDisposition(isHidden: true, backburner: manual, snooze: timed)
+        #expect(disposition == .init(isHidden: true, snooze: timed))
+        disposition.backburner = manual
+        #expect(disposition == .init(isHidden: true, backburner: manual))
+        disposition.snooze = timed
+        #expect(disposition == .init(isHidden: true, snooze: timed))
+        let conflicting = """
+        {"isHidden":true,"backburner":{"backburneredAt":0,"wasAwaitingUser":true},
+        "snooze":{"setAt":0,"until":100,"wasAwaitingUser":false}}
+        """
+        #expect(try JSONDecoder().decode(SessionDisposition.self, from: Data(conflicting.utf8)) == disposition)
+    }
+
+    @Test func snoozeBindingMapsEncodeDeterministicallyAndRoundTrip() throws {
+        let first = TestDefaults.fresh("snooze-first")
+        let second = TestDefaults.fresh("snooze-second")
+        let when = Date(timeIntervalSinceReferenceDate: 0)
+        let expected = SessionDisposition(isHidden: true, isPrioritized: true, snooze: .init(
+            until: when + 100, setAt: when, wasAwaitingUser: true,
+            turnsByBinding: ["z": 8, "a": 4], awaitingByBinding: ["z": true, "a": false],
+            observedAtByBinding: ["z": when - 10, "a": when - 5]
+        ))
+        SessionDispositionStore(defaults: first).setDisposition(expected, for: key)
+        SessionDispositionStore(defaults: second).setDisposition(
+            .init(isHidden: true, isPrioritized: true, snooze: .init(
+                until: when + 100, setAt: when, wasAwaitingUser: true,
+                turnsByBinding: ["a": 4, "z": 8], awaitingByBinding: ["a": false, "z": true],
+                observedAtByBinding: ["a": when - 5, "z": when - 10]
+            )),
+            for: key
+        )
+        #expect(first.data(forKey: AppStorageKeys.sessionDispositions) == second
+            .data(forKey: AppStorageKeys.sessionDispositions))
+        #expect(SessionDispositionStore(defaults: first).disposition(for: key) == expected)
+    }
+
     @Test func bindingBaselineEncodingIsDeterministic() throws {
         let firstDefaults = TestDefaults.fresh("first")
         let secondDefaults = TestDefaults.fresh("second")
@@ -227,5 +281,30 @@ struct SessionDispositionStoreTests {
         #expect(json["disposition"] == nil)
         #expect(json["transientDispositionOverrides"] == nil)
         #expect(try JSONDecoder().decode(Session.self, from: encoded).disposition == .empty)
+    }
+
+    @Test func actualHookPhaseAndSnoozeGenerationDoNotChangeRowEqualityOrEncoding() throws {
+        let row = makeSession("pane", state: .backburner)
+        var received = row
+        let attributed = SessionHookPhase(
+            state: .permission, source: .live, bindingID: "b",
+            observation: BindingTurnObservation(turns: 4, observedAt: Date())
+        )
+        received.recordHookPhase(attributed, attributed: true)
+        received.recordHookPhase(
+            SessionHookPhase(state: .working, source: .live, bindingID: nil,
+                             observation: BindingTurnObservation(turns: nil, observedAt: nil), isReliable: false),
+            attributed: false
+        )
+        received.snoozeNavigationContext = SnoozeNavigationContext()
+        #expect(received == row)
+        #expect(received.actualState == .working)
+        #expect(received.attributedHookPhase?.state == .permission)
+        let encoded = try JSONEncoder().encode(received)
+        let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(json["actualHookState"] == nil)
+        #expect(json["attributedHookPhase"] == nil)
+        #expect(json["snoozeNavigationContext"] == nil)
+        #expect(try JSONDecoder().decode(Session.self, from: encoded).actualState == .idle)
     }
 }

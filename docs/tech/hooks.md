@@ -98,21 +98,25 @@ Notes that matter when reading Juggler's code:
   details. Which agents fill which fields is in
   [Agent Session Metadata in Hooks](../reference/agent-session-metadata.md); the merge rules are in
   hooklinesinker's `docs/status-lifecycle.md`.
-- Offline backburner wake evidence retains `activity.turns` separately as `reportedTurns`: only an explicitly
+- Offline backburner and snooze wake evidence retains `activity.turns` separately as `reportedTurns`: only an explicitly
   supplied nonnegative integer qualifies, never the display's default zero. See
-  [backburner handling](session-management.md#backburner-handling).
+  [backburner handling](session-management.md#backburner-handling) and
+  [snooze handling](session-management.md#snooze-handling).
 - The Turns slot shows `activity.turns`, hooklinesinker's per-binding count of turn starts,
   whenever the record carries `activity`. Juggler still keeps its own `Session.turnCount`, which
   the slot falls back to for Antigravity and for records without `activity`:
   `SessionManager.isNewTurn` counts a turn-start event (`UserPromptSubmit`, `beforeSubmitPrompt`,
   `TurnStarted`, `agent_start`, `PreInvocation`) that moves a row from `idle` to `working` or
   creates it `working`, and for a backburnered row only a prompt submit (`UserPromptSubmit`, or
-  Cursor's `beforeSubmitPrompt`). Hydration replays do not count.
+  Cursor's `beforeSubmitPrompt`). A timed snooze uses its attributed work evidence to count live
+  turns; hydration replays do not count.
   See [Agent Session Metadata in Hooks](../reference/agent-session-metadata.md#turns-and-run-time).
 - A record can arrive with the same `phase` as the row already has, for example a `child:` or
   `resend:` event that only changes `activity`. `handleStatus` compares the row's state before and
   after the update and sends the idle or permission notification only when the state changed,
-  so a repeated or activity-only record never notifies again.
+  so a repeated or activity-only record never notifies again. Timed snooze suppresses notifications
+  while active. Expiry and an incoming phase update share attention handling so the accepted actual
+  phase controls notification eligibility without a duplicate reminder.
 
 Terminal, tmux, git and SSH detection all happen inside hooklinesinker now; Juggler no longer
 has a shell script reading `$ITERM_SESSION_ID` and friends for these agents.
@@ -157,12 +161,18 @@ that startup window are skipped, so nothing is doubled and a session that ended 
 snapshot and the replay is not resurrected.
 
 Startup consumer registration and the ledger read each have a 15-second timeout. The
-[scripting listener](scripting.md) accepts commands once launch hydration has completed,
+[scripting listener](scripting.md) accepts commands once launch hydration, initial reconciliation and the silent snooze expiry sweep have completed,
 including when replay is disabled or the ledger read fails.
 
-Replay restores conversation-scoped Hide/backburner after stable identity is available. Hidden rows still hydrate
-and update; list filtering happens in Juggler. Backburner wakes only with the newer evidence described in
+Replay restores conversation-scoped Hide, Prio, indefinite backburner and timed snooze after stable
+identity is available. Hidden rows still hydrate and update; list filtering happens in Juggler.
+Backburner wakes only with the newer evidence described in
 [session management](session-management.md#backburner-handling); ambiguous snapshots remain shelved.
+Snoozed rows retain their actual busy phases; only fresh attributable
+work evidence can clear snooze early when the preference is enabled. Idless statuses may update actual
+phase without erasing attributed phase history. Deadline reconciliation is silent until startup hydration
+and initial reconciliation finish, including when restoration is disabled or fails. See
+[snooze handling](session-management.md#snooze-handling).
 
 Records the user removed are skipped too. **Remove** in a row's context menu
 (`SessionManager.dismissSession`) hides every hooklinesinker binding the row carried, with the
@@ -202,8 +212,8 @@ disposition and notification rules as launch hydration.
 
 Settings → General → Reset Sessions runs `sessions reset --json` through
 `HooklinesinkerClient.resetSessions()`, then `SessionManager.completeSessionReset()` clears the rows,
-focus, cycling state, hook observations, stale-binding suppression and all stored hidden/backburner dispositions
-after committing in-progress busy time
+focus, cycling state, hook observations, stale-binding suppression and all stored Hide, Prio,
+indefinite backburner and snooze dispositions after committing in-progress busy time
 (`SessionReset.run`). hooklinesinker sends a `swept` event only for dead sessions and nothing
 for live ones, so clearing the rows is Juggler's job. If the command exits nonzero, Juggler clears nothing and shows its stderr: rows
 cleared while the ledger kept their records would come back at the next launch. A reset that
@@ -290,7 +300,8 @@ late `SessionEnd` from killing the session that replaced it in the same pane.
 Backburner intent persists by conversation identity. Hooks keep metadata current while preserving the shelved state;
 live prompts or explicit Reactivate wake it (with an awaiting-user working-event exception for Antigravity).
 Launch snapshots require strictly newer activity proof. See [backburner handling](session-management.md#backburner-handling)
-for the evidence rules and invalid-count cases.
+for the evidence rules and invalid-count cases. Timed snooze has separate work-evidence and
+deadline rules described in [snooze handling](session-management.md#snooze-handling).
 
 ## Configuration
 

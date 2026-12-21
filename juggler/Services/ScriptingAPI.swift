@@ -385,7 +385,7 @@ nonisolated enum ScriptingAPI {
     }
 
     private enum SessionPatchKey: String, CodingKey, CaseIterable {
-        case backburnered, isHidden, isPrioritized, customName, note
+        case backburnered, isHidden, isPrioritized, customName, note, snoozedUntil
     }
 
     private enum ControlsPatchKey: String, CodingKey, CaseIterable {
@@ -407,6 +407,18 @@ nonisolated enum ScriptingAPI {
         return try .set(container.decode(String.self, forKey: key))
     }
 
+    private static func decodeSnoozePatch(
+        in container: KeyedDecodingContainer<SessionPatchKey>
+    ) throws -> ScriptOptionalPatch<Date> {
+        switch try decodeOptionalPatch(forKey: .snoozedUntil, in: container) {
+        case .unchanged: return .unchanged
+        case .clear: return .clear
+        case let .set(text):
+            guard let date = ScriptTimestamp.parse(text) else { throw Failure.invalidRequest }
+            return .set(date)
+        }
+    }
+
     private static func decodeSelection(from decoder: Decoder) throws -> ScriptSelection {
         let container = try decoder.container(keyedBy: SelectionKey.self)
         let ids = try decodeRequiredIfPresent([UUID].self, forKey: .ids, in: container)
@@ -423,9 +435,12 @@ nonisolated enum ScriptingAPI {
             isHidden: decodeRequiredIfPresent(Bool.self, forKey: .isHidden, in: container),
             isPrioritized: decodeRequiredIfPresent(Bool.self, forKey: .isPrioritized, in: container),
             customName: decodeOptionalPatch(forKey: .customName, in: container),
-            note: decodeOptionalPatch(forKey: .note, in: container)
+            note: decodeOptionalPatch(forKey: .note, in: container),
+            snoozedUntil: decodeSnoozePatch(in: container)
         )
-        guard !patch.isEmpty else { throw Failure.invalidRequest }
+        guard !patch.isEmpty, patch.backburnered == nil || !patch.snoozedUntil.isChanged else {
+            throw Failure.invalidRequest
+        }
         return patch
     }
 

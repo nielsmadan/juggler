@@ -93,14 +93,16 @@ Run `just resolve-deps` to regenerate the same lockfile locally.
 | Live session rows | In-memory | Rebuilt from hooks and launch hydration |
 | Settings | `~/Library/Preferences/com.nielsmadan.Juggler.plist` | @AppStorage |
 | Conversation notes | Same preferences, key `sessionNotes` | `SessionNoteStore`, keyed by agent/conversation |
-| Hidden/backburner dispositions | Same preferences, key `sessionDispositions` | `SessionDispositionStore`, keyed by agent/conversation |
+| Hide/Prio/backburner/snooze dispositions | Same preferences, key `sessionDispositions` | `SessionDispositionStore`, keyed by agent/conversation |
 | Removed stale bindings | Same preferences, key `hiddenSessionBindings` | `HiddenBindingStore` (binding → removal time), separate from Hide |
 | Busy time by day | Same preferences, key `dailyBusyStats` | `DailyStatsStore` |
 
 Hide is independent of session state and busy-time accounting. It excludes rows from cycling, automation and
 notifications; launch-scoped Show Hidden reveals them in monitor/popover for explicit activation only. Dispositions
 synchronize duplicate conversation rows and survive relaunch; new conversations in a reused pane load their own
-intent. Backburner hydration requires newer activity proof to wake. Successful Reset Sessions clears dispositions
+intent. Indefinite backburner hydration requires newer activity proof to wake. Timed snooze retains
+actual busy phases and uses a one-shot deadline scheduler for live and offline conversations; overdue
+startup deadlines are cleared quietly. Successful Reset Sessions clears dispositions
 and stale-binding suppression while retaining notes. See [Session Management](session-management.md) for identity,
 transient intent, generation-bound activation/notification checks and conservative wake rules.
 

@@ -24,6 +24,8 @@ final class SessionMenuPanel: NSPanel {
             modifiers: event.modifierFlags
         ) {
             NSApp.sendAction(action, to: nil, from: self)
+        } else if let editor = firstResponder as? SnoozeFieldEditor {
+            _ = editor.handleCommandNavigation(event)
         }
         return true
     }
@@ -137,23 +139,33 @@ final class SessionMenuManager: NSObject, NSWindowDelegate {
             controller.apply(disposition)
             return disposition != .passThrough
         }
-        let hosting = NSHostingController(rootView: SessionMenuView(controller: controller) { [weak self] size in
+        anchorFrame = FrontmostWindow.frame() ?? NSScreen.main?.visibleFrame ?? .zero
+        let suggestionsHeight = max(72, min(156, (anchorScreen?.visibleFrame.height ?? 480) - 200))
+        let view = SessionMenuView(controller: controller, suggestionsHeight: suggestionsHeight) { [weak self] size in
             self?.layoutPanel(size: size)
-        })
+        }
+        let hosting = NSHostingController(rootView: view)
         hosting.sizingOptions = []
         panel.contentViewController = hosting
-        anchorFrame = FrontmostWindow.frame() ?? NSScreen.main?.visibleFrame ?? .zero
         layoutPanel(size: hosting.view.fittingSize)
         panel.makeKeyAndOrderFront(nil)
     }
 
     private func layoutPanel(size: CGSize) {
-        let origin = BeaconPositionCalculator.calculateOrigin(
+        var origin = BeaconPositionCalculator.calculateOrigin(
             position: .center,
             referenceFrame: anchorFrame,
             panelSize: size
         )
+        if controller?.mode == .snooze, let frame = anchorScreen?.visibleFrame {
+            origin.x = max(frame.minX, min(origin.x, frame.maxX - size.width))
+            origin.y = max(frame.minY, min(origin.y, frame.maxY - size.height))
+        }
         panel?.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+
+    private var anchorScreen: NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSPoint(x: anchorFrame.midX, y: anchorFrame.midY)) } ?? NSScreen.main
     }
 
     /// Content teardown waits a tick: closing runs inside the button, field or shortcut

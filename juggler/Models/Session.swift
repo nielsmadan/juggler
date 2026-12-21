@@ -1,5 +1,10 @@
 import Foundation
 
+struct SnoozeReminder {
+    let state: SessionState
+    let deliveredAt: Date
+}
+
 struct SessionDetails: Equatable, Sendable {
     var agentTitle: String?
     var model: String?
@@ -25,14 +30,29 @@ struct SessionDetails: Equatable, Sendable {
 nonisolated struct BindingTurnObservation: Equatable, Sendable {
     let turns: Int?
     let observedAt: Date?
+    var highestReportedTurns: Int?
+
+    var knownTurns: Int? { [turns, highestReportedTurns].compactMap { $0 }.max() }
 
     func merging(_ incoming: Self) -> Self {
+        let highest = [knownTurns, incoming.knownTurns].compactMap { $0 }.max()
         if let currentTime = observedAt, let incomingTime = incoming.observedAt, currentTime != incomingTime {
-            return currentTime > incomingTime ? self : incoming
+            var latest = currentTime > incomingTime ? self : incoming
+            latest.highestReportedTurns = highest
+            return latest
         }
         let count = if let turns, let incomingTurns = incoming.turns { max(turns, incomingTurns) } else { nil as Int? }
-        return Self(turns: count, observedAt: observedAt == incoming.observedAt ? observedAt : nil)
+        return Self(turns: count, observedAt: observedAt == incoming.observedAt ? observedAt : nil,
+                    highestReportedTurns: highest)
     }
+}
+
+nonisolated struct SessionHookPhase {
+    let state: SessionState
+    let source: StatusSource
+    let bindingID: String?
+    let observation: BindingTurnObservation
+    var isReliable = true
 }
 
 nonisolated enum DetailsChange: Sendable {
@@ -104,14 +124,28 @@ struct Session: Identifiable, Codable, Equatable {
 
     var disposition = SessionDisposition.empty
     var transientDispositionOverrides = TransientDispositionOverrides()
+    private(set) var actualHookState: SessionState?
+    private(set) var attributedHookPhase: SessionHookPhase?
 
     var isHidden: Bool { disposition.isHidden }
     var isPrioritized: Bool { disposition.isPrioritized }
-    var isCycleEligible: Bool { state.isIncludedInCycle && !isHidden }
+    var snoozedUntil: Date? { disposition.snooze?.until }
+    var isSnoozed: Bool { snoozedUntil != nil }
+    var isManuallyBackburnered: Bool { !isSnoozed && (disposition.backburner != nil || state == .backburner) }
+    var isCycleEligible: Bool { state.isIncludedInCycle && !isHidden && !isSnoozed }
+    var isCycleUndoEligible: Bool { state != .backburner && !isHidden && !isSnoozed }
+    var actualState: SessionState { actualHookState ?? (state == .backburner ? .idle : state) }
+    var isReliablyAwaitingUser: Bool {
+        actualState.isIncludedInCycle
+            && (attributedHookPhase.map { $0.isReliable && $0.state.isIncludedInCycle } ?? (actualHookState == nil))
+    }
+
     private(set) var scriptID = UUID()
     private(set) var provisionalScriptID: UUID?
     var notificationToken = UUID()
     var automationToken = UUID()
+    var snoozeReminder: SnoozeReminder?
+    var snoozeNavigationContext = SnoozeNavigationContext()
     var hookUpdateToken = UUID()
     var wasAwaitingUserBeforeBackburner: Bool { disposition.backburner?.wasAwaitingUser ?? false }
 
@@ -202,8 +236,7 @@ struct Session: Identifiable, Codable, Equatable {
         case paneIndex, paneCount, gitBranch, gitRepoName, transcriptPath, remoteHost
     }
 
-    // Compares only displayed identity fields (no timing or bookkeeping) so
-    // .onChange(of: sessions) doesn't fire on every hook event.
+    // Exclude volatile hook timing and bookkeeping to avoid redundant session-list change callbacks.
     static func == (lhs: Session, rhs: Session) -> Bool {
         lhs.agentSessionID == rhs.agentSessionID &&
             lhs.terminalSessionID == rhs.terminalSessionID &&
@@ -247,6 +280,25 @@ struct Session: Identifiable, Codable, Equatable {
 }
 
 extension Session {
+    mutating func recordHookPhase(_ phase: SessionHookPhase, attributed: Bool) {
+        actualHookState = phase.state
+        if attributed { attributedHookPhase = phase }
+    }
+
+    mutating func resetHookPhase() {
+        actualHookState = nil
+        attributedHookPhase = nil
+    }
+
+    mutating func preserveActualState() {
+        guard actualHookState == nil else { return }
+        let phase = SessionHookPhase(
+            state: actualState, source: .live, bindingID: currentHookBinding?.id,
+            observation: BindingTurnObservation(turns: details.reportedTurns, observedAt: details.observedAt)
+        )
+        recordHookPhase(phase, attributed: true)
+    }
+
     nonisolated static func rowID(terminalSessionID: String, tmuxPane: String?, terminalType: TerminalType) -> String {
         let terminalID = if terminalType == .iterm2, !hasTerminalNamespace(terminalSessionID) {
             terminalSessionID
@@ -294,6 +346,7 @@ extension Session {
         agent = identity.agent
         agentSessionID = identity.agentSessionID
         scriptID = UUID()
+        snoozeReminder = nil
         currentHookBinding = nil
         hasMovedHookTerminal = false
     }

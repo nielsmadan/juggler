@@ -118,13 +118,18 @@ struct SessionMonitorView: View {
 
     var body: some View {
         mainContent
-            .background(WindowAccessor { controller.ownWindow = $0 })
+            .background(WindowAccessor { window in
+                controller.ownWindow = window
+                isMonitorWindowKey = window?.isKeyWindow == true
+            })
             .keyWindowShortcutContext(ShortcutCenter.shared.sessionListContext,
-                                      isActive: isMonitorWindowKey) { action, _ in
+                                      isActive: isMonitorWindowKey && controller.acceptsShortcuts) { action, _ in
+                guard acceptsShortcuts else { return }
                 updateSelection { handleSessionListAction(action) }
             }
             .keyWindowShortcutContext(ShortcutCenter.shared.sessionMonitorContext,
-                                      isActive: isMonitorWindowKey) { action, _ in
+                                      isActive: isMonitorWindowKey && controller.acceptsShortcuts) { action, _ in
+                guard acceptsShortcuts else { return }
                 updateSelection { handleSessionMonitorAction(action) }
             }
             .shortcutHintHUD(
@@ -134,11 +139,13 @@ struct SessionMonitorView: View {
             .focusable()
             .focusEffectDisabled()
             .onKeyPress(.downArrow) {
+                guard acceptsShortcuts else { return .ignored }
                 logDebug(.navigation, "onKeyPress downArrow → moveSelection (SwiftUI focus path)")
                 updateSelection { controller.moveSelection(by: 1, in: sessionManager.orderedVisibleSessions()) }
                 return .handled
             }
             .onKeyPress(.upArrow) {
+                guard acceptsShortcuts else { return .ignored }
                 logDebug(.navigation, "onKeyPress upArrow → moveSelection (SwiftUI focus path)")
                 updateSelection { controller.moveSelection(by: -1, in: sessionManager.orderedVisibleSessions()) }
                 return .handled
@@ -163,6 +170,10 @@ struct SessionMonitorView: View {
                     },
                     onCancel: { controller.sessionToEditNote = nil }
                 )
+            }
+            .sheet(item: $controller.sessionToSnooze) { editor in
+                SessionListSnoozeSheet(controller: controller, presentation: editor, titleMode: titleMode)
+                    .environment(sessionManager)
             }
             .onChange(of: sessionManager.listedSessions) { _, newSessions in
                 repairSelection()
@@ -214,6 +225,10 @@ struct SessionMonitorView: View {
                     isMonitorWindowKey = false
                 }
             }
+    }
+
+    private var acceptsShortcuts: Bool {
+        isMonitorWindowKey && controller.ownWindow?.isKeyWindow == true && controller.acceptsShortcuts
     }
 
     @ViewBuilder
@@ -780,6 +795,9 @@ struct SessionMonitorView: View {
                     .font(.caption)
                     .accessibilityLabel("Hidden session")
             }
+            if let deadline = session.snoozedUntil {
+                SnoozeDeadlineLabel(deadline: deadline)
+            }
         }
     }
 
@@ -846,6 +864,8 @@ struct SessionMonitorView: View {
         case .prio:
             controller.togglePrioritized(sessionID: session.id, mode: currentQueueOrderMode,
                                          sessionManager: sessionManager)
+        case .snooze:
+            controller.editSnooze(for: session, sessionManager: sessionManager)
         }
         switch action.shortcut {
         case let .list(shortcut): ShortcutCenter.shared.sessionListContext.notifyHint(for: shortcut)
@@ -887,7 +907,7 @@ struct SessionMonitorView: View {
         case .sendToBack: controller.sendToBackSelected(sessionManager: sessionManager)
         case .reactivateSelected: controller.reactivateSelected(sessionManager: sessionManager)
         case .reactivateAll: controller.reactivateAll(sessionManager: sessionManager)
-        case .rename, .editNote: handleEditorAction(action)
+        case .rename, .editNote, .snooze: handleEditorAction(action)
         case .cycleModeForward: queueOrderMode = controller.cycleMode(forward: true, currentMode: queueOrderMode)
         case .cycleModeBackward: queueOrderMode = controller.cycleMode(forward: false, currentMode: queueOrderMode)
         case .toggleBeacon: beaconEnabled.toggle()
@@ -902,6 +922,7 @@ struct SessionMonitorView: View {
         switch action {
         case .rename: controller.renameSelected(sessions: sessionManager.listedSessions)
         case .editNote: controller.editNoteSelected(sessions: sessionManager.listedSessions)
+        case .snooze: controller.snoozeSelected(sessionManager: sessionManager)
         default: assertionFailure("Unexpected editor action")
         }
     }

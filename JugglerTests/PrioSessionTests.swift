@@ -41,7 +41,7 @@ struct PrioSessionTests {
             let manager = TestFixtures.isolatedSessionManager()
             manager.testSetSessions([session("a", .idle), session("b", .idle), session("p", .working, prio: true)])
 
-            manager.updateSessionState(sessionID: "p", state: .idle)
+            manager.testUpdateSessionState(sessionID: "p", state: .idle)
 
             #expect(order(manager) == ["p", "a", "b"])
         }
@@ -54,7 +54,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("a", .idle), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(sessionID: "p2", state: .idle)
+            manager.testUpdateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p1", "p2", "a"])
         }
@@ -67,7 +67,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("w", .working), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(sessionID: "p2", state: .idle)
+            manager.testUpdateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p1", "p2", "w"])
         }
@@ -81,8 +81,8 @@ struct PrioSessionTests {
                 session("p", .working, prio: true), session("q", .working, prio: true)
             ])
 
-            manager.updateSessionState(sessionID: "p", state: .idle)
-            manager.updateSessionState(sessionID: "q", state: .permission)
+            manager.testUpdateSessionState(sessionID: "p", state: .idle)
+            manager.testUpdateSessionState(sessionID: "q", state: .permission)
 
             #expect(order(manager) == ["q", "perm", "p", "idle"])
         }
@@ -95,7 +95,7 @@ struct PrioSessionTests {
                 session("p1", .permission, prio: true), session("i", .idle), session("q", .working, prio: true)
             ])
 
-            manager.updateSessionState(sessionID: "q", state: .permission)
+            manager.testUpdateSessionState(sessionID: "q", state: .permission)
 
             #expect(order(manager) == ["p1", "q", "i"])
         }
@@ -106,7 +106,7 @@ struct PrioSessionTests {
             let manager = TestFixtures.isolatedSessionManager()
             manager.testSetSessions([session("a", .idle), session("p", .working, prio: true)])
 
-            manager.updateSessionState(sessionID: "p", state: .permission)
+            manager.testUpdateSessionState(sessionID: "p", state: .permission)
 
             #expect(order(manager) == ["p", "a"])
         }
@@ -151,7 +151,7 @@ struct PrioSessionTests {
                 session("p1", .idle, prio: true), session("a", .idle), session("p2", .working, prio: true)
             ])
 
-            manager.updateSessionState(sessionID: "p2", state: .idle)
+            manager.testUpdateSessionState(sessionID: "p2", state: .idle)
 
             #expect(order(manager) == ["p2", "p1", "a"])
         }
@@ -236,7 +236,7 @@ struct PrioSessionTests {
             manager.toggleSessionPrioritized(sessionID: "p1")
             #expect(order(manager) == ["p2", "p1", "a", "p3"])
 
-            manager.updateSessionState(sessionID: "p3", state: .idle)
+            manager.testUpdateSessionState(sessionID: "p3", state: .idle)
             #expect(order(manager) == ["p2", "p3", "p1", "a"])
         }
     }
@@ -260,7 +260,7 @@ struct PrioSessionTests {
             manager.setSessionPrioritized(sessionID: "w", isPrioritized: true)
             #expect(order(manager) == ["a", "w"])
 
-            manager.updateSessionState(sessionID: "w", state: .idle)
+            manager.testUpdateSessionState(sessionID: "w", state: .idle)
             #expect(order(manager) == ["w", "a"])
         }
     }
@@ -275,7 +275,7 @@ struct PrioSessionTests {
             manager.moveSessionToBackOfQueue(sessionID: "p")
             #expect(order(manager) == ["a", "p", "q"])
 
-            manager.updateSessionState(sessionID: "q", state: .idle)
+            manager.testUpdateSessionState(sessionID: "q", state: .idle)
             #expect(order(manager) == ["q", "a", "p"])
         }
     }

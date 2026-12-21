@@ -111,7 +111,7 @@ struct SessionDetailsApplicationTests {
         let manager = SessionManager()
         let server = HookServer(sessionManager: manager)
         await server.handleStatusForTesting(detailStatus(phase: "idle"))
-        manager.updateSessionState(sessionID: "s1", state: .backburner)
+        manager.testUpdateSessionState(sessionID: "s1", state: .backburner)
 
         await server.handleStatusForTesting(detailStatus(
             observedAt: "2026-09-04T12:00:05Z", sessionExtras: ",\"model\":\"m2\""
@@ -240,7 +240,7 @@ struct TurnCountingTests {
         let manager = SessionManager()
         let server = HookServer(sessionManager: manager)
         await server.handleStatusForTesting(detailStatus(phase: "idle"))
-        manager.updateSessionState(sessionID: "s1", state: .backburner)
+        manager.testUpdateSessionState(sessionID: "s1", state: .backburner)
         await server.handleStatusForTesting(detailStatus(event: "UserPromptSubmit", phase: "working"))
         #expect(manager.sessions[0].turnCount == 1)
     }

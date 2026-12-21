@@ -1,6 +1,61 @@
 import Foundation
 import UserNotifications
 
+enum SessionStateNotification {
+    case idle
+    case permission
+
+    init?(state: SessionState) {
+        switch state {
+        case .idle: self = .idle
+        case .permission: self = .permission
+        case .working, .compacting, .backburner: return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .idle: "Session Idle"
+        case .permission: "Permission Required"
+        }
+    }
+
+    var isEnabled: Bool {
+        switch self {
+        case .idle: UserDefaults.standard.bool(forKey: AppStorageKeys.notifyOnIdle)
+        case .permission: UserDefaults.standard.bool(forKey: AppStorageKeys.notifyOnPermission)
+        }
+    }
+}
+
+struct SessionStateNotificationDelivery {
+    typealias Sink = @MainActor @Sendable (String, SessionNotificationTarget) -> Void
+
+    let notificationManager: NotificationManager?
+    var sink: Sink?
+
+    func isEnabled(for notification: SessionStateNotification) -> Bool {
+        sink != nil || (notificationManager != nil && notification.isEnabled)
+    }
+
+    func send(_ notification: SessionStateNotification, for session: Session, from sessionManager: SessionManager) {
+        guard isEnabled(for: notification),
+              let target = sessionManager.makeNotificationTarget(sessionID: session.id),
+              target.token == session.notificationToken,
+              sessionManager.session(for: target)?.state == session.state else { return }
+        if let sink {
+            sink(notification.title, target)
+        } else {
+            notificationManager?.sendStateNotification(notification, target: target)
+        }
+    }
+}
+
+struct HookNotificationContext {
+    let previousState: SessionState?
+    let delivery: SessionStateNotificationDelivery
+}
+
 @MainActor
 final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     typealias RequestSender = @MainActor (UNNotificationRequest, @escaping @MainActor (Bool) -> Void) -> Void
@@ -84,6 +139,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 Task { await MainActor.run { logError(.session, "Notification permission error: \(error)") } }
             }
         }
+    }
+
+    func sendStateNotification(_ notification: SessionStateNotification, target: SessionNotificationTarget) {
+        guard notification.isEnabled, let session = sessionManager.session(for: target) else { return }
+        sendNotification(title: notification.title, body: session.title(for: .stored()), target: target)
     }
 
     func sendNotification(title: String, body: String, target: SessionNotificationTarget) {
