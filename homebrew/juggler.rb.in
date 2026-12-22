@@ -25,6 +25,7 @@ cask "juggler" do
       trash:  [
         "~/Library/Application Support/Juggler",
         "~/Library/Caches/com.nielsmadan.Juggler",
+        "~/Library/Logs/Juggler",
         "~/Library/Preferences/com.nielsmadan.Juggler.plist",
       ]
 end

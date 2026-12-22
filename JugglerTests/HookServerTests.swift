@@ -3092,6 +3092,104 @@ struct HookServerBindingRelocationTests {
     }
 }
 
+@Suite("HookServer — payload logging")
+struct HookServerPayloadLoggingTests {
+    @MainActor
+    private func makeIsolatedLogManager(function: String = #function) -> (LogManager, URL, URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("juggler-hooklog-\(UUID().uuidString)")
+        let fileURL = dir.appendingPathComponent("juggler.log")
+        let defaults = TestDefaults.fresh(function: function)
+        return (LogManager(fileURL: fileURL, defaults: defaults), dir, fileURL)
+    }
+
+    @MainActor
+    @Test func processRequest_logsRawHookPayloadOnlyWhenDebugLoggingEnabled() async {
+        let (logManager, dir, _) = makeIsolatedLogManager()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(
+            sessionManager: manager,
+            terminalBridgeRegistry: TerminalBridgeRegistry(),
+            logManager: logManager,
+            notificationSink: { _, _ in }
+        )
+        let body = #"{"agent":"antigravity","event":"Stop","hookInput":{"session_id":"c1","fully_idle":false},"terminal":{"sessionId":"w0t0p0:AG1","cwd":"/tmp"}}"#
+        let request = HTTPRequest(method: "POST", path: "/hook", body: body)
+
+        logManager.verboseLogging = false
+        logManager.fileLoggingEnabled = false
+        let offResponse = await server.processRequest(request)
+        #expect(offResponse.status == 200)
+        #expect(!logManager.entries.contains { $0.message.contains("Raw hook payload:") })
+
+        logManager.verboseLogging = true
+        let onResponse = await server.processRequest(request)
+        #expect(onResponse.status == 200)
+        #expect(logManager.entries.contains {
+            $0.category == .hooks && $0.message.contains("Raw hook payload:")
+                && $0.message.contains("\"fully_idle\":false")
+        })
+        await server.stop()
+    }
+
+    @MainActor
+    @Test func processRequest_logsStatusAndKittyPayloadsToFileWithoutVerbose() async throws {
+        let (logManager, dir, fileURL) = makeIsolatedLogManager()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        logManager.verboseLogging = false
+        logManager.fileLoggingEnabled = true
+
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(
+            sessionManager: manager,
+            terminalBridgeRegistry: TerminalBridgeRegistry(),
+            logManager: logManager,
+            notificationSink: { _, _ in }
+        )
+        let statusBody = TestFixtures.statusJSON(bindingId: "b-log", terminalSessionID: "w0t0p0:S1")
+        let statusResponse = await server.processRequest(HTTPRequest(method: "POST", path: "/hook", body: statusBody))
+        #expect(statusResponse.status == 200)
+
+        let kittyBody = #"{"event":"focus_changed","window_id":"42"}"#
+        let kittyResponse = await server.processRequest(
+            HTTPRequest(method: "POST", path: "/kitty-event", body: kittyBody)
+        )
+        #expect(kittyResponse.status == 200)
+
+        await logManager.flushFileLog()
+        let contents = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(contents.contains("[DEBUG] [hooks] Raw status payload:"))
+        #expect(contents.contains("b-log"))
+        #expect(contents.contains("[DEBUG] [kitty] Raw kitty-event payload:"))
+        #expect(contents.contains("focus_changed"))
+        await server.stop()
+    }
+
+    @MainActor
+    @Test func processRequest_truncatesOversizedRawPayloadWithEllipsis() async throws {
+        let (logManager, dir, _) = makeIsolatedLogManager()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        logManager.verboseLogging = true
+
+        let manager = TestFixtures.isolatedSessionManager()
+        let server = HookServer(
+            sessionManager: manager,
+            terminalBridgeRegistry: TerminalBridgeRegistry(),
+            logManager: logManager,
+            notificationSink: { _, _ in }
+        )
+        let padding = String(repeating: "x", count: 5000)
+        let body = #"{"agent":"antigravity","event":"Stop","hookInput":{"session_id":"\#(padding)"},"terminal":{"sessionId":"w0t0p0:AG2","cwd":"/tmp"}}"#
+        let response = await server.processRequest(HTTPRequest(method: "POST", path: "/hook", body: body))
+        #expect(response.status == 200)
+
+        let entry = try #require(logManager.entries.first { $0.message.contains("Raw hook payload:") })
+        #expect(entry.message.hasSuffix("…"))
+        await server.stop()
+    }
+}
+
 @Suite("HookServer — notifications", .serialized)
 struct HookServerNotificationTests {
     @MainActor

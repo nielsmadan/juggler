@@ -1313,6 +1313,11 @@ final class SessionManager {
             )
         }
         if newBinding != session.liveHostPaneID {
+            logDebug(
+                .session,
+                "Live host pane for \(session.id): \(session.liveHostPaneID ?? "nil") → \(newBinding ?? "nil") "
+                    + "(trusted=\(session.trustsReportedTerminalID), event=\(event ?? "nil"))"
+            )
             sessions[index].liveHostPaneID = newBinding
         }
     }
@@ -1344,7 +1349,14 @@ final class SessionManager {
             current: current, incoming: incoming, event: event, source: source
         )
         switch transition {
-        case .unchanged, .rejected:
+        case .unchanged:
+            return transition
+        case .rejected:
+            logDebug(
+                .session,
+                "Identity rejected on \(sessions[index].id): \(current.agent):\(current.agentSessionID) "
+                    + "kept over \(incoming.agent):\(incoming.agentSessionID) (\(event ?? "nil"))"
+            )
             return transition
         case .filledMissing:
             invalidateDeferredWork(at: index)
@@ -1371,6 +1383,11 @@ final class SessionManager {
             }
         case .replaced:
             let sessionID = sessions[index].id
+            logDebug(
+                .session,
+                "Identity replaced on \(sessionID): \(current.agent):\(current.agentSessionID) "
+                    + "→ \(incoming.agent):\(incoming.agentSessionID) (\(event ?? "nil"))"
+            )
             if lastActiveSessionID == sessionID { lastActiveSessionID = nil }
             invalidateDeferredWork(at: index)
             if activationTarget == sessionID { endActivation() }
@@ -2363,6 +2380,11 @@ final class SessionManager {
                     true
                 }
                 if paneChanged {
+                    logDebug(
+                        .session,
+                        "Verified live iTerm2 pane for \(sessions[index].id): "
+                            + "\(previousLivePane ?? "nil") → \(updatedLivePane ?? "nil")"
+                    )
                     changedLiveHostPane = true
                 }
             }

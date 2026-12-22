@@ -187,6 +187,26 @@ struct AntigravityNotifyScriptTests {
         #expect(hookInput["termination_reason"] as? String == "max_steps_exceeded")
     }
 
+    @Test(arguments: [true, false])
+    func forwardsBooleanFullyIdle(value: Bool) throws {
+        let payload = try capturePayload(
+            event: "Stop",
+            stdinJSON: #"{"conversationId":"c1","terminationReason":"model_stop","fullyIdle":\#(value)}"#
+        )
+        let hookInput = try #require(payload["hookInput"] as? [String: Any])
+        #expect(hookInput["fully_idle"] as? Bool == value)
+    }
+
+    @Test(arguments: ["0", "1", "\"false\"", "null"])
+    func omitsNonBooleanFullyIdle(rawValue: String) throws {
+        let payload = try capturePayload(
+            event: "Stop",
+            stdinJSON: #"{"conversationId":"c1","terminationReason":"model_stop","fullyIdle":\#(rawValue)}"#
+        )
+        let hookInput = try #require(payload["hookInput"] as? [String: Any])
+        #expect(hookInput["fully_idle"] == nil)
+    }
+
     @Test(arguments: [
         (#""modelName":"\#(String(repeating: "a", count: 130))""#, String(repeating: "a", count: 120)),
         (#""modelName":"\#(String(repeating: "a", count: 119))\u0301bb""#, String(repeating: "a", count: 119)),

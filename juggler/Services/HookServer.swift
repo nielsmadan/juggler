@@ -27,8 +27,10 @@ actor HookServer {
     private let maxPendingActions = 256
     private let maxRetainedInvalidBodySize = 200
     private let maxLoggedFieldLength = 120
+    private let maxLoggedPayloadBytes = 4096
     private let sessionManager: SessionManager
     private let terminalBridgeRegistry: TerminalBridgeRegistry
+    private let logManager: LogManager
     private let willProcessQueuedAction: (@Sendable () async -> Void)?
     private let loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)?
     private let notificationSink: SessionNotificationDelivery.Sink?
@@ -42,6 +44,7 @@ actor HookServer {
     init(
         sessionManager: SessionManager = .shared,
         terminalBridgeRegistry: TerminalBridgeRegistry = .shared,
+        logManager: LogManager = .shared,
         willProcessQueuedAction: (@Sendable () async -> Void)? = nil,
         loadRunningSessions: (@Sendable () async throws -> HooklinesinkerSessions)? = nil,
         notificationSink: SessionNotificationDelivery.Sink? = nil,
@@ -49,6 +52,7 @@ actor HookServer {
     ) {
         self.sessionManager = sessionManager
         self.terminalBridgeRegistry = terminalBridgeRegistry
+        self.logManager = logManager
         self.willProcessQueuedAction = willProcessQueuedAction
         self.loadRunningSessions = loadRunningSessions
         self.notificationSink = notificationSink
@@ -303,7 +307,7 @@ actor HookServer {
             if let status = decodeStatusPayload(request.body) {
                 return RoutedHTTPRequest(
                     response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
-                    action: .status(status)
+                    action: .status(status, rawBody: retainedRawBody(request.body, category: .hooks))
                 )
             }
 
@@ -313,13 +317,13 @@ actor HookServer {
                         status: .badRequest,
                         body: #"{"status":"error","message":"Invalid JSON"}"#
                     ),
-                    action: .invalidHook(String(request.body.prefix(maxRetainedInvalidBodySize)))
+                    action: .invalidHook(logSafe(request.body, maxBytes: maxRetainedInvalidBodySize))
                 )
             }
 
             return RoutedHTTPRequest(
                 response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
-                action: .hook(payload)
+                action: .hook(payload, rawBody: retainedRawBody(request.body, category: .hooks))
             )
 
         case "/kitty-event":
@@ -330,13 +334,13 @@ actor HookServer {
                         status: .badRequest,
                         body: #"{"status":"error","message":"Invalid JSON"}"#
                     ),
-                    action: .invalidKittyEvent(String(request.body.prefix(maxRetainedInvalidBodySize)))
+                    action: .invalidKittyEvent(logSafe(request.body, maxBytes: maxRetainedInvalidBodySize))
                 )
             }
 
             return RoutedHTTPRequest(
                 response: HTTPResponse(status: .ok, body: #"{"status":"ok"}"#),
-                action: .kittyEvent(eventPayload)
+                action: .kittyEvent(eventPayload, rawBody: retainedRawBody(request.body, category: .kitty))
             )
 
         default:
@@ -349,32 +353,56 @@ actor HookServer {
 
     private func processRequestAction(_ action: HookServerRequestAction) async {
         switch action {
-        case let .status(status):
+        case let .status(status, rawBody):
+            await logRawPayload(kind: "status", rawBody: rawBody, category: .hooks)
+            guard !Task.isCancelled else { return }
             await handleStatus(status)
         case let .reconcileSession(pane, requestID, snapshot):
             await reconcileSession(pane: pane, requestID: requestID, snapshot: snapshot)
-        case let .hook(payload):
+        case let .hook(payload, rawBody):
+            await logRawPayload(kind: "hook", rawBody: rawBody, category: .hooks)
+            guard !Task.isCancelled else { return }
             await handleUnifiedHookEvent(payload)
-        case let .kittyEvent(payload):
+        case let .kittyEvent(payload, rawBody):
+            await logRawPayload(kind: "kitty-event", rawBody: rawBody, category: .kitty)
+            guard !Task.isCancelled else { return }
             await handleKittyEvent(payload)
         case let .invalidHook(body):
-            await MainActor.run {
-                logWarning(.hooks, "Invalid JSON in hook request: \(body.prefix(200))")
-            }
+            await logManager.log(.warning, category: .hooks, "Invalid JSON in hook request: \(body)")
         case let .invalidKittyEvent(body):
-            await MainActor.run {
-                logWarning(.kitty, "Invalid JSON in kitty-event request: \(body.prefix(200))")
-            }
+            await logManager.log(.warning, category: .kitty, "Invalid JSON in kitty-event request: \(body)")
         case .none:
             break
         }
     }
 
+    private func retainedRawBody(_ body: String, category: LogCategory) -> String? {
+        guard logManager.shouldCapture(.debug, category: category) else { return nil }
+        return logSafe(body, maxBytes: maxLoggedPayloadBytes)
+    }
+
+    private func logRawPayload(kind: String, rawBody: String?, category: LogCategory) async {
+        guard let rawBody else { return }
+        await logManager.log(.debug, category: category, "Raw \(kind) payload: \(rawBody)")
+    }
+
     /// Exported logs are newline-joined, so an unescaped newline here forges log entries.
-    private nonisolated func logSafe(_ value: String) -> String {
-        let stripped = String(value.unicodeScalars
-            .map { CharacterSet.controlCharacters.contains($0) ? "?" : Character($0) })
-        return stripped.count > maxLoggedFieldLength ? stripped.prefix(maxLoggedFieldLength) + "…" : stripped
+    private nonisolated func logSafe(_ value: String, maxBytes: Int? = nil) -> String {
+        let limit = maxBytes ?? maxLoggedFieldLength
+        var result = String.UnicodeScalarView()
+        var used = 0
+        var truncated = false
+        for scalar in value.unicodeScalars {
+            let output: UnicodeScalar = scalar.properties.generalCategory == .control ? "?" : scalar
+            let width = output.utf8.count
+            if used + width > limit {
+                truncated = true
+                break
+            }
+            result.append(output)
+            used += width
+        }
+        return truncated ? String(result) + "…" : String(result)
     }
 
     /// Headless runs (cron, `claude -p`) re-emit this per event and would flush the 500-entry log buffer.
@@ -1117,10 +1145,10 @@ struct RoutedHTTPRequest: Sendable {
 }
 
 enum HookServerRequestAction: Sendable {
-    case status(HooklinesinkerStatus)
+    case status(HooklinesinkerStatus, rawBody: String?)
     case reconcileSession(pane: String, requestID: UUID, snapshot: HooklinesinkerSessions)
-    case hook(UnifiedHookPayload)
-    case kittyEvent(KittyEventPayload)
+    case hook(UnifiedHookPayload, rawBody: String?)
+    case kittyEvent(KittyEventPayload, rawBody: String?)
     case invalidHook(String)
     case invalidKittyEvent(String)
     case none

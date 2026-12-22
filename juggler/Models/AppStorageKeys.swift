@@ -91,6 +91,7 @@ nonisolated enum AppStorageKeys {
     static let beaconAnchor = "beaconAnchor"
 
     static let verboseLogging = "verboseLogging"
+    static let fileLoggingEnabled = "fileLoggingEnabled"
 
     static let mainWindowFrame = "mainWindowFrame"
 }

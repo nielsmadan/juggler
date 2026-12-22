@@ -24,4 +24,11 @@ nonisolated enum TestInstanceConfig {
         }
         return "api.sock"
     }
+
+    static func logFilename(_ defaults: UserDefaults = .standard) -> String {
+        if let port = hookPortOverride(defaults) {
+            return "juggler_\(port).log"
+        }
+        return "juggler.log"
+    }
 }

@@ -113,7 +113,7 @@ def sanitize(value):
     return "".join(kept).strip() or None
 
 
-# Antigravity's stdin uses camelCase; map the fields Juggler needs to the keys HookServer decodes.
+# Antigravity's stdin uses camelCase; map the fields HookServer decodes plus diagnostic fields (fully_idle).
 hook_input = {}
 raw = os.environ.get("JUGGLER_HOOK_INPUT", "")
 if raw.strip():
@@ -130,6 +130,8 @@ if raw.strip():
             reason = sanitize(full.get("terminationReason"))
             if reason:
                 hook_input["termination_reason"] = reason
+            if isinstance(full.get("fullyIdle"), bool):
+                hook_input["fully_idle"] = full["fullyIdle"]
     except json.JSONDecodeError:
         pass
 

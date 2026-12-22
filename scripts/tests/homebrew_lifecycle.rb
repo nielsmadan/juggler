@@ -93,7 +93,7 @@ source = template.gsub("@VERSION@", "1.7.3").gsub("@SHA256@", "a" * 64)
       raise "App was not removed from custom appdir" if app.exist?
       raise "Zap left the extension installed" if extension.exist?
       expected = ["~/Library/Application Support/Juggler", "~/Library/Caches/com.nielsmadan.Juggler",
-                  "~/Library/Preferences/com.nielsmadan.Juggler.plist"]
+                  "~/Library/Logs/Juggler", "~/Library/Preferences/com.nielsmadan.Juggler.plist"]
       raise "Unexpected zap paths: #{trashed.inspect}" unless trashed == expected
     else
       installer.uninstall_artifacts

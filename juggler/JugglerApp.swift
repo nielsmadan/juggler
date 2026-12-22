@@ -37,6 +37,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await TerminalBridgeRegistry.shared.stopAll()
             await HookServer.shared.stop()
             await stopScripting
+            await LogManager.shared.closeFileLog()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

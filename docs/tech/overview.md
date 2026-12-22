@@ -97,6 +97,7 @@ Run `just resolve-deps` to regenerate the same lockfile locally.
 | Data | Location | Persistence |
 |------|----------|-------------|
 | Live session rows | In-memory | Rebuilt from hooks and launch hydration |
+| Diagnostic log files (opt-in) | `~/Library/Logs/Juggler/juggler.log` (and `.1` backup; `juggler_<port>.log` for `-hookPort` test instances, overridable via `JUGGLER_LOG_PATH`) | Rolling 5 MB cap when Log to File is enabled; removed by Homebrew `zap` |
 | Settings | `~/Library/Preferences/com.nielsmadan.Juggler.plist` | @AppStorage |
 | Conversation notes | Same preferences, key `sessionNotes` | `SessionNoteStore`, keyed by agent/conversation |
 | Hide/Prio/backburner/snooze dispositions | Same preferences, key `sessionDispositions` | `SessionDispositionStore`, keyed by agent/conversation |
@@ -158,7 +159,7 @@ are the reusable lessons for anyone working in the affected area.
 
 ## Logging
 
-`LogManager` (`Managers/LogManager.swift`) is an in-app ring buffer (last 500 entries) surfaced in Settings > Logs. Warnings and errors are always captured; `debug`/`info` entries are recorded only when the Verbose Logging setting is on. Per-category compile-time flags also gate `print` output to Xcode. `exportAll()` backs the copy/export control.
+`LogManager` (`Managers/LogManager.swift`) maintains an in-app ring buffer (last 500 entries) surfaced in Settings > Logs and an optional rolling file sink (`Log to File`, off by default). Warnings and errors are always captured in memory; `debug`/`info` entries (including sanitized raw `/hook` and `/kitty-event` payloads up to 4 KiB UTF-8, plus session identity and `liveHostPaneID` transitions) are recorded in memory when Verbose Logging is on and written to disk when Log to File is on. File logs write to `~/Library/Logs/Juggler/juggler.log` (`0600` inside `0700` directory, 5 MB cap with one `.1` backup, flushed and closed on app termination) and can be overridden via `JUGGLER_LOG_PATH`. Per-category compile-time flags also gate `print` output to Xcode. `exportAll()` backs the copy/export control.
 
 ## Topic Documentation
 

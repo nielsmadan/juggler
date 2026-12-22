@@ -42,4 +42,12 @@ struct TestInstanceConfigTests {
     @Test func daemonSocketFilename_isIsolatedWhenOverride() {
         #expect(TestInstanceConfig.daemonSocketFilename(defaults(["hookPort": 7484])) == "iterm2_daemon_7484.sock")
     }
+
+    @Test func logFilename_isDefaultWhenNoOverride() {
+        #expect(TestInstanceConfig.logFilename(defaults([:])) == "juggler.log")
+    }
+
+    @Test func logFilename_isIsolatedWhenOverride() {
+        #expect(TestInstanceConfig.logFilename(defaults(["hookPort": 7484])) == "juggler_7484.log")
+    }
 }
