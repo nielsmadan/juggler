@@ -1,8 +1,11 @@
 ## Native macOS apps
 
-The `macos` kit includes the shared SwiftUI guidance and both Swift review skills. Establish whether
-this target is a native macOS app or Mac Catalyst before applying platform advice. Keep existing
-AppKit integration where it supplies behavior SwiftUI does not provide.
+Declare the `macos` kit after `desktop`, `swift` and `swiftui`
+(`["desktop", "swift", "swiftui", "macos"]`), which bring the design skills, the Swift reviews
+and the shared SwiftUI guidance.
+
+Establish whether this target is a native macOS app or Mac Catalyst before applying platform
+advice. Keep existing AppKit integration where it supplies behavior SwiftUI does not provide.
 
 Follow the app's scene and document model. Check menu commands and keyboard shortcuts against the
 focused window and selection, including when no document is open. Preserve standard text editing

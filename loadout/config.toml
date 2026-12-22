@@ -1,6 +1,6 @@
 harnesses = ["claude", "codex"]
 instructions = ["main"]
-kits = ["macos", "macos-vm"]
+kits = ["desktop", "swift", "swiftui", "macos", "macos-vm"]
 
 [skills.integrate-coding-agent]
 harnesses = ["claude"]
@@ -11,4 +11,13 @@ harnesses = ["claude"]
 render = false
 
 [kit.macos]
-vendored = "sha256:0309d88facbd7400a287f8a55001b6cba245de28c6f552ec89013c58baa33ad9"
+vendored = "sha256:95c8f7c010e09e8c775dc30035b2647ebf9a6fdbdff37eb84a36fe41cc4eb78c"
+
+[kit.desktop]
+vendored = "sha256:5bd8100c0a82acfedb1b416970c8c70854b3e9cf7f7f90549618c96273e71981"
+
+[kit.swift]
+vendored = "sha256:f59ed9f6a9fdb4be99993eac094d3186e5e0f6e5811684dc176294dd0d83c326"
+
+[kit.swiftui]
+vendored = "sha256:f66a65c1552f46b5bbc435db9452d7521faa0035b6427c14dc1e3146416b9b3d"

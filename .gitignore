@@ -49,3 +49,5 @@ docs/superpowers
 /.agents/skills/macos-vm/
 /.claude/skills/design-workbench/
 /.agents/skills/design-workbench/
+/.claude/skills/design-review/
+/.agents/skills/design-review/
