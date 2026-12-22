@@ -8,6 +8,7 @@ struct HookEventMapperTests {
         #expect(HookEventMapper.establishesSessionIdentity(event: "UserPromptSubmit", agent: "codex"))
         #expect(HookEventMapper.establishesSessionIdentity(event: "session.created", agent: "opencode"))
         #expect(HookEventMapper.establishesSessionIdentity(event: "session_start", agent: "pi"))
+        #expect(HookEventMapper.establishesSessionIdentity(event: "SessionStart", agent: "antigravity"))
         #expect(HookEventMapper.establishesSessionIdentity(event: "PreInvocation", agent: "antigravity"))
         #expect(HookEventMapper.establishesSessionIdentity(event: "sessionStart", agent: "cursor"))
         #expect(HookEventMapper.establishesSessionIdentity(event: "beforeSubmitPrompt", agent: "cursor"))

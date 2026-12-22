@@ -10,6 +10,7 @@ enum HooklinesinkerAgent: String, CaseIterable, Sendable {
     case kimi
     case cursor
     case devin
+    case antigravity
 
     var displayName: String {
         switch self {
@@ -22,6 +23,7 @@ enum HooklinesinkerAgent: String, CaseIterable, Sendable {
         case .kimi: "Kimi Code"
         case .cursor: "Cursor CLI"
         case .devin: "Devin CLI"
+        case .antigravity: "Antigravity"
         }
     }
 }

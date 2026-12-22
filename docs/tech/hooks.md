@@ -1,12 +1,11 @@
 # Claude Code Hooks
 
 Juggler learns what Claude Code is doing from **hooklinesinker**, a small shared binary that
-owns the status hooks for Claude Code, Codex, OpenCode, Pi, Factory Droid, Qwen Code, Kimi Code, Cursor CLI and Devin CLI. Juggler ships it inside the app
-bundle — there is **no separate Brew (or npm, or pip) dependency to install**. Antigravity is
-the one agent still on Juggler's own hooks; see [Antigravity Hooks](antigravity-hooks.md).
+owns the status hooks for Claude Code, Codex, OpenCode, Pi, Factory Droid, Qwen Code, Kimi Code, Cursor CLI, Devin CLI and Antigravity. Juggler ships it inside the app
+bundle — there is **no separate Brew (or npm, or pip) dependency to install**.
 
 Per-agent specifics: [OpenCode Plugin](opencode-plugin.md), [Codex Hooks](codex-hooks.md),
-[Pi Extension](pi-extension.md).
+[Pi Extension](pi-extension.md), [Antigravity Hooks](antigravity-hooks.md).
 
 Cursor CLI support is experimental: Cursor has no hook that fires when it opens a permission
 prompt, so a waiting Cursor session stays `working` until the tool call finishes.
@@ -43,7 +42,7 @@ The hooks call `hooklinesinker ingest --agent claude --event <Event>`. No script
 The hook writes a protocol-1 status record; hooklinesinker POSTs it to Juggler's sink as it
 happens. `Models/HooklinesinkerStatus.swift` decodes it, and `HookServer.routeRequest` tries
 that decode **first** for `/hook` bodies, falling back to the legacy `UnifiedHookPayload`
-(which is what Antigravity still sends).
+(kept for manual `curl` tests and legacy callers).
 
 ```json
 {
@@ -104,7 +103,7 @@ Notes that matter when reading Juggler's code:
   [snooze handling](session-management.md#snooze-handling).
 - The Turns slot shows `activity.turns`, hooklinesinker's per-binding count of turn starts,
   whenever the record carries `activity`. Juggler still keeps its own `Session.turnCount`, which
-  the slot falls back to for Antigravity and for records without `activity`:
+  the slot falls back to for records without `activity`:
   `SessionManager.isNewTurn` counts a turn-start event (`UserPromptSubmit`, `beforeSubmitPrompt`,
   `TurnStarted`, `agent_start`, `PreInvocation`) that moves a row from `idle` to `working` or
   creates it `working`, and for a backburnered row only a prompt submit (`UserPromptSubmit`, or
@@ -335,7 +334,7 @@ $hls sessions reset                         # what Reset Sessions runs (clears t
 $hls hooks status --agent claude --json      # registration + the exact commands
 $hls consumers --json                        # who else shares these hooks
 
-# Test the sink directly (the legacy shape Antigravity still uses)
+# Test the sink directly (legacy payload shape)
 curl http://localhost:7483/hook -X POST -d '{"agent":"test","event":"ping"}'
 ```
 

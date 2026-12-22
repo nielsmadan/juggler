@@ -48,7 +48,7 @@ enum HookEventMapper {
         case "pi":
             event == "session_start"
         case "antigravity":
-            event == "PreInvocation"
+            event == "SessionStart" || event == "PreInvocation"
         case "cursor":
             event == "sessionStart" || event == "beforeSubmitPrompt"
         default:

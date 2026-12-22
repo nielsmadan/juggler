@@ -7,7 +7,6 @@ struct IntegrationHubView: View {
     @AppStorage(AppStorageKeys.kittyEnabled) private var kittyEnabled = false
     @AppStorage(AppStorageKeys.wezTermEnabled) private var wezTermEnabled = false
     @AppStorage(AppStorageKeys.codexEnabled) private var codexEnabled = false
-    @AppStorage(AppStorageKeys.antigravityEnabled) private var antigravityEnabled = false
 
     @State private var showingITerm2Setup = false
     @State private var showingKittySetup = false
@@ -17,7 +16,6 @@ struct IntegrationHubView: View {
     @State private var showingOpenCodeSetup = false
     @State private var showingCodexSetup = false
     @State private var showingPiSetup = false
-    @State private var showingAntigravitySetup = false
     @State private var hookAgentSetup: HookAgentSetup?
 
     @Bindable var progress: IntegrationSetupProgress
@@ -130,14 +128,6 @@ struct IntegrationHubView: View {
                                 action: { hookAgentSetup = setup }
                             )
                         }
-
-                        IntegrationCard(
-                            icon: "arrow.up.circle",
-                            title: "Antigravity",
-                            description: "Install hooks for session tracking (experimental)",
-                            isConfigured: progress.antigravity,
-                            action: { showingAntigravitySetup = true }
-                        )
                     }
                 }
                 .padding()
@@ -198,10 +188,6 @@ struct IntegrationHubView: View {
         .sheet(item: $hookAgentSetup) { setup in
             HookAgentSetupView(setup: setup, isConfigured: hookAgentConfigured(setup.agent))
                 .frame(width: 540, height: 420)
-        }
-        .sheet(isPresented: $showingAntigravitySetup) {
-            AntigravitySetupView(isConfigured: $progress.antigravity, isEnabled: $antigravityEnabled)
-                .frame(width: 540, height: 460)
         }
     }
 }
@@ -1106,79 +1092,6 @@ struct CodexSetupView: View {
     }
 }
 
-// MARK: - Antigravity Setup
-
-struct AntigravitySetupView: View {
-    @Binding var isConfigured: Bool
-    @Binding var isEnabled: Bool
-    @Environment(\.dismiss) private var dismiss
-    @State private var controller = AntigravitySetupController()
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("Antigravity Setup")
-                .font(.title2)
-                .fontWeight(.bold)
-
-            Text(
-                "Juggler installs hooks for the Antigravity CLI (agy). No feature flag or trust step — Antigravity picks them up on its next run."
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-
-            VStack(alignment: .leading, spacing: 16) {
-                SetupStep(
-                    number: 1,
-                    isComplete: controller.hooksInstalled,
-                    title: "Install Hooks",
-                    detail: "Adds notify.sh to ~/.gemini/hooks/juggler/ and registers it in ~/.gemini/config/hooks.json"
-                )
-            }
-            .padding()
-            .background(Color.secondary.opacity(0.1))
-            .cornerRadius(8)
-
-            Text(
-                "Antigravity has no permission or compaction events, so those states won't show for agy sessions. Requires Antigravity CLI 1.0.8+."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-
-            if let error = controller.errorMessage {
-                Text(error)
-                    .foregroundStyle(.red)
-                    .font(.caption)
-            }
-
-            Button(controller.hooksInstalled ? "Reinstall Hooks" : "Install Hooks") {
-                controller.installHooks()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(controller.isInstallingHooks)
-
-            Spacer()
-
-            HStack {
-                Button("Cancel") { dismiss() }
-                Spacer()
-                Button("Done") {
-                    isConfigured = true
-                    isEnabled = true
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!controller.allComplete)
-            }
-        }
-        .padding()
-        .onAppear {
-            controller.refresh()
-        }
-    }
-}
-
 struct SetupStep: View {
     let number: Int?
     let isComplete: Bool
@@ -1235,7 +1148,6 @@ final class IntegrationSetupProgress {
     var openCode = false
     var codex = false
     var pi = false
-    var antigravity = false
     var hookAgents: Set<HooklinesinkerAgent> = []
 
     var hasAnyTerminal: Bool {
@@ -1243,7 +1155,7 @@ final class IntegrationSetupProgress {
     }
 
     var hasAnyAgent: Bool {
-        claudeCode || openCode || codex || pi || !hookAgents.isEmpty || antigravity
+        claudeCode || openCode || codex || pi || !hookAgents.isEmpty
     }
 
     var isComplete: Bool {

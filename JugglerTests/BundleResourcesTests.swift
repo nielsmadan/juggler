@@ -47,7 +47,6 @@ struct BundleResourcesTests {
         // Looked up directly via Bundle.main in the app:
         ("install_kitty_watcher", "sh"), // ScriptInstaller.installKittyWatcher
         ("uninstall", "sh"), // SettingsView reset / ScriptInstaller
-        ("antigravity-notify", "sh"), // AntigravityHooksInstaller.installHooks
         ("iterm2_daemon", "py"), // iTerm2Bridge
         ("juggler_watcher", "py"), // IntegrationSync staleness check; install_kitty_watcher.sh copies it
         // Sibling resources used only by the bundled scripts above:
@@ -64,7 +63,6 @@ struct BundleResourcesTests {
 
     /// Hook delivery Juggler ships itself; hooklinesinker pins its own timeouts.
     @Test(arguments: [
-        ("antigravity-notify", "sh", "--max-time 2 \\"),
         ("juggler_watcher", "py", "\"--max-time\", \"2\",")
     ])
     func hookDeliveryHasTotalTimeout(resource: String, ext: String, timeoutLine: String) throws {

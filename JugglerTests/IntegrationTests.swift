@@ -1683,8 +1683,33 @@ struct StatusIngressIntegrationTests {
         #expect(manager.sessions[0].state == .working)
     }
 
-    /// The legacy route must keep working alongside it — Antigravity has no hooklinesinker
-    /// integration and still posts `UnifiedHookPayload` to the same path.
+    @Test @MainActor func antigravityStatusLifecycleFlowsThroughHooklinesinker() async {
+        let manager = SessionManager()
+        let server = HookServer(sessionManager: manager)
+
+        await post(server, TestFixtures.statusJSON(
+            bindingId: "ag", agent: "antigravity", event: "SessionStart", phase: "idle",
+            sessionID: "agy-1", terminalSessionID: "s1",
+            sessionExtras: ",\"model\":\"gemini-3.6-flash-medium\""
+        ))
+        #expect(manager.sessions.count == 1)
+        #expect(manager.sessions[0].agent == "antigravity")
+        #expect(manager.sessions[0].state == .idle)
+        #expect(manager.sessions[0].details.model == "gemini-3.6-flash-medium")
+
+        await post(server, TestFixtures.statusJSON(
+            bindingId: "ag", agent: "antigravity", event: "PreInvocation", phase: "working",
+            sessionID: "agy-1", terminalSessionID: "s1"
+        ))
+        #expect(manager.sessions[0].state == .working)
+
+        await post(server, TestFixtures.statusJSON(
+            bindingId: "ag", agent: "antigravity", event: "Stop", phase: "idle",
+            sessionID: "agy-1", terminalSessionID: "s1"
+        ))
+        #expect(manager.sessions[0].state == .idle)
+    }
+
     @Test @MainActor func legacyAntigravityPayloadStillFlows() async {
         let manager = SessionManager()
         let server = HookServer(sessionManager: manager)

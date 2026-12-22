@@ -5,8 +5,8 @@ permission mode) each coding agent exposes **on its hook or plugin surface**, fo
 the session list.
 
 Juggler takes everything it knows about a session from hooks: hooklinesinker's status sink for
-Claude Code, Codex, OpenCode, Pi, Droid, Qwen, Kimi, Cursor and Devin, and its own notify script for
-Antigravity. It never reads agent transcripts, session files, databases or logs, even though
+all supported agents (Claude Code, Codex, OpenCode, Pi, Droid, Qwen, Kimi, Cursor, Devin and
+Antigravity). It never reads agent transcripts, session files, databases or logs, even though
 `transcriptPath` arrives on the wire. Every field below is a hook input or an adapter API, not a
 transcript field.
 
@@ -45,15 +45,7 @@ the way in:
 | `process.startedAt` | `processStartedAt` |
 | `observedAt` | `observedAt` |
 
-Antigravity is the exception: Juggler's own notify script forwards `modelName` as `hookInput.model`
-and `terminationReason` as `hookInput.termination_reason`, and `HookEventMapper.antigravityDetails`
-turns them into the model and the last problem. The script sanitizes with hooklinesinker's rules:
-it drops control characters and format characters except the zero-width joiner, caps the text at
-120 characters, removes a joiner or combining mark left dangling only when the cap cut the text,
-and omits a value that ends up empty. It decides by Unicode category where hooklinesinker uses a
-fixed range table, so the two can differ for rarely used marks. A `terminationReason` other than
-`model_stop` becomes the problem; the next `PreInvocation` clears it.
-See [Antigravity Hooks](../tech/antigravity-hooks.md).
+See [Antigravity Hooks](../tech/antigravity-hooks.md) for Antigravity-specific quirks.
 
 ## Row slots per agent
 
@@ -67,11 +59,11 @@ for that slot and the cell stays empty. See [Session Monitor](../features/main-w
 | Effort | yes | - | - | - | - | yes | - | - | - |
 | Permission Mode | yes | yes | yes | yes | - | - | - | - | - |
 | Current Tool | yes | yes | yes | yes | yes | - | - | yes | - |
-| Last Problem | yes | interrupted only | - | yes | yes | interrupted only | - | - | yes |
+| Last Problem | yes | interrupted only | - | yes | yes | interrupted only | - | - | - |
 | Subagents | yes | yes | yes | - | - | - | - | - | - |
 | Context % | - | - | - | yes | - | yes | - | - | - |
-| Turns | yes | yes | yes | yes | yes | yes | - | yes | counted by Juggler |
-| Run Time | yes | yes | yes | yes | yes | yes | yes | yes | - |
+| Turns | yes | yes | yes | yes | yes | yes | - | yes | - |
+| Run Time | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 
 - **Subagents** is Codex, Droid and Claude only. Pi and OpenCode track children inside their
   adapters for status, but report no count.
@@ -82,7 +74,9 @@ for that slot and the cell stays empty. See [Session Monitor](../features/main-w
   hooklinesinker has no OpenCode turn-start event to count.
 - **Devin** shows only its current tool, turns and run time: hooklinesinker forwards no other
   Devin details.
-- **Antigravity** model and last problem come from Juggler's script, not hooklinesinker.
+- **Antigravity** shows only its model and run time: hooklinesinker forwards `modelName` and
+  process identity, does not forward `terminationReason`, and does not count `PreInvocation` as a
+  turn start.
 
 ## Native sources per agent
 
@@ -117,7 +111,7 @@ Two slots come from no agent field:
   `TurnStarted`; Pi `agent_start`; Cursor `beforeSubmitPrompt`) and sends the count as `activity.turns`, so a turn that
   starts while the session is still held working by background work counts too, and a new
   conversation (including after `/clear`) starts at 0. Juggler shows that count whenever the
-  record carries `activity`. For Antigravity, and for records from a hooklinesinker too old to
+  record carries `activity`. For records from a hooklinesinker too old to
   send `activity`, Juggler counts itself in `Session.turnCount` (`SessionManager.isNewTurn`): a
   turn-start event (`UserPromptSubmit`, Cursor's `beforeSubmitPrompt`, `TurnStarted`,
   `agent_start` or Antigravity's `PreInvocation`) that takes the row from `idle` to `working`,
@@ -125,7 +119,7 @@ Two slots come from no agent field:
   count, and rows are not persisted, so that count is turns since Juggler first saw the session.
 - **Run time**: the time since `process.startedAt` on the status record, the owning agent process's
   start time. For OpenCode and Pi it marks the start of the process, not of the conversation; one
-  process can host several. Antigravity's script sends no process identity, so it has no run time.
+  process can host several.
 
 ## Per agent
 

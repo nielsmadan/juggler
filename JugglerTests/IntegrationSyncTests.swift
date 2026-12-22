@@ -56,4 +56,106 @@ struct IntegrationSyncTests {
     @Test func needsReinstall_unsupported_false() {
         #expect(IntegrationSync.needsReinstall(state: .unsupported) == false)
     }
+
+    // MARK: - migrateLegacyAntigravityHooks & installAgentHooks
+
+    private func makeAntigravityFixture(
+        hooksJSON: String? = nil,
+        createScript: Bool = false
+    ) throws -> (dir: URL, paths: AntigravityLegacyHooks.Paths) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("juggler-sync-agy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let paths = AntigravityLegacyHooks.Paths(
+            hooksDirectory: dir.appendingPathComponent("hooks/juggler").path,
+            hooksJSONPath: dir.appendingPathComponent("hooks.json").path
+        )
+        if createScript {
+            try FileManager.default.createDirectory(atPath: paths.hooksDirectory, withIntermediateDirectories: true)
+            try "#!/bin/sh\n".write(toFile: paths.notifyScriptPath, atomically: true, encoding: .utf8)
+        }
+        if let hooksJSON {
+            try hooksJSON.write(toFile: paths.hooksJSONPath, atomically: true, encoding: .utf8)
+        }
+        return (dir, paths)
+    }
+
+    @Test func migrateLegacyAntigravityHooks_skipsWhenNoLegacyHooksExist() async throws {
+        let (dir, paths) = try makeAntigravityFixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+
+        await IntegrationSync.migrateLegacyAntigravityHooks(client: stub.client, paths: paths)
+
+        #expect(stub.recordedArguments.isEmpty)
+    }
+
+    @Test func migrateLegacyAntigravityHooks_cleansOrphanedScriptWithoutInstalling() async throws {
+        let (dir, paths) = try makeAntigravityFixture(createScript: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+
+        await IntegrationSync.migrateLegacyAntigravityHooks(client: stub.client, paths: paths)
+
+        #expect(stub.recordedArguments.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.notifyScriptPath))
+    }
+
+    @Test func migrateLegacyAntigravityHooks_installsAndCleansUpOnSuccess() async throws {
+        let (dir, paths) = try makeAntigravityFixture(
+            hooksJSON: #"{"juggler":{"Stop":[]},"hooklinesinker":{"Stop":[]}}"#,
+            createScript: true
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+
+        await IntegrationSync.migrateLegacyAntigravityHooks(client: stub.client, paths: paths)
+
+        #expect(stub.recordedArguments == [["hooks", "install", "--agent", "antigravity"]])
+        #expect(!AntigravityLegacyHooks.hasLegacyArtifacts(paths: paths))
+        let data = try Data(contentsOf: URL(fileURLWithPath: paths.hooksJSONPath))
+        let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(root["hooklinesinker"] != nil)
+    }
+
+    @Test func migrateLegacyAntigravityHooks_preservesLegacyHooksWhenInstallFails() async throws {
+        let (dir, paths) = try makeAntigravityFixture(
+            hooksJSON: #"{"juggler":{"Stop":[]}}"#,
+            createScript: true
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = try HooklinesinkerStub.make(stderr: "install failed", status: 1)
+        defer { stub.remove() }
+
+        await IntegrationSync.migrateLegacyAntigravityHooks(client: stub.client, paths: paths)
+
+        #expect(stub.recordedArguments == [["hooks", "install", "--agent", "antigravity"]])
+        #expect(FileManager.default.fileExists(atPath: paths.notifyScriptPath))
+        #expect(AntigravityLegacyHooks.hasRegisteredLegacyHooks(paths: paths))
+    }
+
+    @Test func installAgentHooks_surfacesLegacyCleanupErrorForAntigravity() async throws {
+        let (dir, paths) = try makeAntigravityFixture(hooksJSON: "{invalid json", createScript: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let stub = try HooklinesinkerStub.make()
+        defer { stub.remove() }
+
+        let error = await IntegrationSync.installAgentHooks(
+            .antigravity,
+            client: stub.client,
+            legacyAntigravityPaths: paths
+        )
+
+        #expect(stub.recordedArguments == [["hooks", "install", "--agent", "antigravity"]])
+        #expect(error != nil)
+        #expect(FileManager.default.fileExists(atPath: paths.notifyScriptPath))
+    }
 }

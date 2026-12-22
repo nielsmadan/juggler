@@ -13,9 +13,9 @@ enum IntegrationSync {
     /// writes. Best-effort: a failure for one integration is logged and never blocks the
     /// others or launch.
     static func run(client: HooklinesinkerClient = .shared) async {
+        await migrateLegacyAntigravityHooks(client: client)
         await syncAgentHooks(client: client)
         await syncKittyWatcher()
-        await syncAntigravityScript()
     }
 
     /// Whether `installedPath` exists and differs byte-for-byte from the bundled resource.
@@ -136,19 +136,39 @@ enum IntegrationSync {
         }
     }
 
-    private static func syncAntigravityScript() async {
-        guard UserDefaults.standard.bool(forKey: AppStorageKeys.antigravityEnabled),
-              isStale(
-                  installedPath: AntigravityHooksInstaller.notifyScriptPath,
-                  bundledResource: "antigravity-notify",
-                  ext: "sh"
-              )
-        else { return }
-        logInfo(.hooks, "Antigravity notify script is out of date — refreshing")
-        if let error = AntigravityHooksInstaller.refreshNotifyScript() {
-            logWarning(.hooks, "Antigravity notify script refresh failed: \(error)")
+    static func installAgentHooks(
+        _ agent: HooklinesinkerAgent,
+        client: HooklinesinkerClient = .shared,
+        legacyAntigravityPaths: AntigravityLegacyHooks.Paths = .default
+    ) async -> String? {
+        let result = await client.installHooks(agent: agent)
+        guard result.isSuccess else { return result.failureMessage }
+        if agent == .antigravity,
+           let cleanupError = AntigravityLegacyHooks.removeLegacyHooks(paths: legacyAntigravityPaths) {
+            logWarning(.hooks, "Legacy Antigravity hook cleanup failed: \(cleanupError)")
+            return cleanupError
+        }
+        return nil
+    }
+
+    static func migrateLegacyAntigravityHooks(
+        client: HooklinesinkerClient = .shared,
+        paths: AntigravityLegacyHooks.Paths = .default
+    ) async {
+        guard AntigravityLegacyHooks.hasLegacyArtifacts(paths: paths) else { return }
+        if AntigravityLegacyHooks.hasRegisteredLegacyHooks(paths: paths) {
+            logInfo(.hooks, "Migrating legacy Antigravity hooks to hooklinesinker")
+            if let error = await installAgentHooks(.antigravity, client: client, legacyAntigravityPaths: paths) {
+                logWarning(.hooks, "Antigravity hook migration failed: \(error)")
+            } else {
+                logInfo(.hooks, "Migrated Antigravity hooks to hooklinesinker")
+            }
+            return
+        }
+        if let error = AntigravityLegacyHooks.removeLegacyHooks(paths: paths) {
+            logWarning(.hooks, "Legacy Antigravity hook cleanup failed: \(error)")
         } else {
-            logInfo(.hooks, "Antigravity notify script updated to the current version")
+            logInfo(.hooks, "Removed leftover legacy Antigravity hook files")
         }
     }
 

@@ -19,7 +19,7 @@ enum SessionListEmptyState {
     var description: String {
         switch self {
         case .noSessions:
-            "Start or continue a session and it will show up here.\n\nCodex and Antigravity sessions appear after your first message."
+            "Start or continue a session and it will show up here.\n\nCodex sessions appear after your first message."
         case .allHidden:
             "Turn on Show Hidden in Session Monitor to see these sessions."
         }

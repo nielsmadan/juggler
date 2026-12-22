@@ -51,6 +51,11 @@ struct HookAgentSetup: Identifiable {
             reportsPermission: true, isExperimental: true,
             startupHint: nil,
             permissionCaveat: "Permission stays shown after approval until the next prompt, stop or session start."
+        ),
+        HookAgentSetup(
+            agent: .antigravity, icon: "arrow.up.circle", configPath: "~/.gemini/config/hooks.json",
+            reportsPermission: false, isExperimental: true,
+            startupHint: nil
         )
     ]
 }
@@ -94,7 +99,9 @@ struct HookAgentSetupView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            } else if let error = errorMessage {
+            }
+
+            if let error = errorMessage {
                 Text(error)
                     .foregroundStyle(.red)
                     .font(.caption)
@@ -133,10 +140,7 @@ struct HookAgentSetupView: View {
         errorMessage = nil
 
         Task {
-            let result = await HooklinesinkerClient.shared.installHooks(agent: setup.agent)
-            if !result.isSuccess {
-                errorMessage = result.failureMessage
-            }
+            errorMessage = await IntegrationSync.installAgentHooks(setup.agent)
             isInstalled = await HooklinesinkerClient.shared.isInstalled(agent: setup.agent)
             isInstalling = false
         }
@@ -196,10 +200,7 @@ struct HookAgentSettingsSection: View {
         installError = nil
 
         Task {
-            let result = await HooklinesinkerClient.shared.installHooks(agent: setup.agent)
-            if !result.isSuccess {
-                installError = result.failureMessage
-            }
+            installError = await IntegrationSync.installAgentHooks(setup.agent)
             isInstalled = await HooklinesinkerClient.shared.isInstalled(agent: setup.agent)
             isInstalling = false
         }
