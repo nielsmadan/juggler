@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.17.0 - 2026-12-23
+
+### Features
+
+- Add session snooze
+- Improve snooze controls and scrollbars
+- Add opt-in file logging and raw hook payload diagnostics
+- Switch Antigravity hooks to hooklinesinker
+
+### Fixes
+
+- Trust verified live iTerm2 panes for remote tmux sessions
+
 ## 1.16.0 - 2026-12-19
 
 ### Features
