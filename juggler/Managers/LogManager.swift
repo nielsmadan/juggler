@@ -53,12 +53,12 @@ struct LogEntry: Identifiable {
 // MARK: - Development Debug Flags
 
 // Flip these to enable Xcode console logging for specific categories during development
-private let debugDaemon = false
-private let debugHooks = false
-private let debugSession = false
-private let debugHotkey = false
-private let debugKitty = false
-private let debugNavigation = false
+private nonisolated let debugDaemon = false
+private nonisolated let debugHooks = false
+private nonisolated let debugSession = false
+private nonisolated let debugHotkey = false
+private nonisolated let debugKitty = false
+private nonisolated let debugNavigation = false
 
 private struct LogFileEntry: Sendable {
     let timestamp: Date
@@ -212,14 +212,15 @@ private final nonisolated class LogFileWriter {
 final class LogManager {
     static let shared = LogManager()
     static let defaultMaxFileBytes: UInt64 = 5 * 1024 * 1024
-    private static let maxPendingFileWrites = 1024
+    private nonisolated static let maxPendingFileWrites = 1024
 
     private(set) var entries: [LogEntry] = []
     let maxEntries = 500
     nonisolated let logFileURL: URL
 
+    // UserDefaults is documented as thread-safe but is not Sendable.
     @ObservationIgnored
-    private nonisolated let defaults: UserDefaults
+    private nonisolated(unsafe) let defaults: UserDefaults
 
     var verboseLogging: Bool {
         get { defaults.bool(forKey: AppStorageKeys.verboseLogging) }
