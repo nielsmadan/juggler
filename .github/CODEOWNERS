@@ -1,0 +1,11 @@
+/.github/CODEOWNERS @nielsmadan
+/.github/workflows/release.yml @nielsmadan
+/CHANGELOG.md @nielsmadan
+/ExportOptions.plist @nielsmadan
+/scripts/release.json @nielsmadan
+/scripts/prepare_release.py @nielsmadan
+/scripts/render-homebrew-cask.py @nielsmadan
+/scripts/update_appcast.py @nielsmadan
+/homebrew/juggler.rb.in @nielsmadan
+/appcast.xml @nielsmadan
+/site/ @nielsmadan
