@@ -28,11 +28,11 @@ Juggler is a SwiftUI menu bar app that tracks Claude Code, OpenCode, Codex, Pi, 
           │                             │       │        │
           ↓                             ↓       ↓        ↓
 ┌─────────────────┐           ┌──────────────┐    ┌─────────┐
-│  Claude Code /  │           │ iterm2_      │    │  Kitty  │
-│  OpenCode /     │           │ daemon.py    │    │         │
-│  Codex / Pi     │           │ (subprocess) │    └─────────┘
-│  Hooks          │           └──────────────┘
-│  notify.sh      │
+│ hooklinesinker  │           │ iterm2_      │    │  Kitty  │
+│       ↑         │           │ daemon.py    │    │         │
+│  Agent hooks    │           │ (subprocess) │    └─────────┘
+│  (including     │           └──────────────┘
+│  Antigravity)   │
 └─────────────────┘                  │
                                      ↓
                                 ┌─────────┐

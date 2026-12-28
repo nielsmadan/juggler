@@ -71,7 +71,7 @@ Update the API, tests and [scripting documentation](docs/tech/scripting.md) when
 
 ## Hooks
 
-Claude Code, Codex, OpenCode and Pi hooks belong to **hooklinesinker**. `HooklinesinkerClient`
+All supported agent hooks, including Antigravity, belong to **hooklinesinker**. `HooklinesinkerClient`
 registers Juggler as a consumer with an HTTP sink and runs `hooks install|status --agent <agent>`;
 Juggler never builds hook commands or parses the agents' hook config files. See
 [docs/tech/hooks.md](docs/tech/hooks.md); scoped uninstall and reset are covered there too.
@@ -85,7 +85,7 @@ The one thing Juggler still owns for Codex is **trust**: `[hooks.state]` in
 `~/.codex/config.toml`. hooklinesinker must never touch `config.toml`. See
 [docs/tech/codex-hooks.md](docs/tech/codex-hooks.md).
 
-Antigravity is the exception: Juggler installs its own notify script. See
+Juggler removes its legacy Antigravity hooks during migration. See
 [docs/tech/antigravity-hooks.md](docs/tech/antigravity-hooks.md).
 
 To post a test event with curl, see [docs/tech/hook-server.md](docs/tech/hook-server.md#testing-with-curl).
