@@ -72,9 +72,9 @@ Update the API, tests and [scripting documentation](docs/tech/scripting.md) when
 ## Hooks
 
 All supported agent hooks, including Antigravity, belong to **hooklinesinker**. `HooklinesinkerClient`
-registers Juggler as a consumer with an HTTP sink and runs `hooks install|status --agent <agent>`;
-Juggler never builds hook commands or parses the agents' hook config files. See
-[docs/tech/hooks.md](docs/tech/hooks.md); scoped uninstall and reset are covered there too.
+registers Juggler as a consumer with an HTTP sink and delegates current hook installation and
+status to `hooks install|status --agent <agent>`. See [docs/tech/hooks.md](docs/tech/hooks.md)
+for installation, scoped uninstall, and reset.
 
 **Hooks are Juggler's only data source.** Never read agent transcripts, session files, databases
 or logs, even though `transcriptPath` arrives on the wire. New session details (model, tokens,
