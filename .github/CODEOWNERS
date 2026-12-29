@@ -1,5 +1,5 @@
 /.github/CODEOWNERS @nielsmadan
-/.github/workflows/release.yml @nielsmadan
+/.github/workflows/ @nielsmadan
 /CHANGELOG.md @nielsmadan
 /ExportOptions.plist @nielsmadan
 /scripts/release.json @nielsmadan
