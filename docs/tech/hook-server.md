@@ -1,6 +1,6 @@
 # Hook Server
 
-The HookServer is an HTTP server running on `localhost:7483` that receives state change notifications from Claude Code, OpenCode, Codex, Pi, and Antigravity hooks.
+The HookServer listens on `localhost:7483` for session status from hooklinesinker.
 
 ## Implementation
 
@@ -31,8 +31,8 @@ launch.
 
 ## Unified API
 
-All hooks use a single endpoint. Hooklinesinker sends [protocol 1 status records](hooks.md#payload-contract).
-Antigravity sends a legacy unified hook payload.
+Hooklinesinker sends [protocol 1 status records](hooks.md#payload-contract) for all supported agents, including Antigravity.
+The same endpoint still accepts legacy unified payloads for manual tests and legacy callers.
 
 ### Endpoint
 
@@ -86,7 +86,7 @@ Headless runs (cron jobs, `claude -p`, agent-spawned one-shots) hit this on ever
 once per `agent`+`cwd` source per app run and includes `remote=` to distinguish an ssh session Juggler could not map
 to a pane from a job with no terminal at all.
 
-## Event Types
+## Legacy Event Types
 
 | Event | Mapped State | Description |
 |-------|--------------|-------------|
@@ -103,7 +103,7 @@ to a pane from a job with no terminal at all.
 | `PreCompact` | `compacting` | Context compaction |
 | `SessionEnd` | (removed) | Session terminated |
 
-## Event Mapping
+## Legacy Event Mapping
 
 `HookEventMapper.map(event:agent:)` (`Models/HookEventMapper.swift`) converts each event to a `MappedAction`, dispatching to per-agent mappers (`mapClaudeCode` / `mapOpenCode` / `mapCodex` / `mapPi` / `mapAntigravity`) by the `agent` parameter. The Claude Code mapping is the Event Types table above; the other agents map as follows (canonical source: `HookEventMapper.swift`).
 
@@ -185,12 +185,7 @@ Antigravity:
 | `PreInvocation` | `working` |
 | `Stop` | `idle` |
 
-Antigravity (agy) registers shell hooks under a `"juggler"` key in
-`~/.gemini/config/hooks.json` — no trust step, no feature flag. Only two of its five
-events are registered; it has no session-start/end, permission, or compaction event,
-so a session first appears as `working` and is removed via terminal-bridge cleanup.
-`Stop` requires the hook to return a `decision`, so the notify script always emits an
-allow. See [Antigravity Hooks](antigravity-hooks.md) for the full mechanism.
+For current installations, hooklinesinker installs the Antigravity hooks and maps their events to protocol 1 statuses. See [Antigravity Hooks](antigravity-hooks.md) for the live event mapping and migration from the old script.
 
 ## Backburner Protection
 
