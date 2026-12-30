@@ -11,6 +11,6 @@ extension Tag {
     @Tag static var flaky: Self
 
     /// Idle-CPU and leak regression guards. `just test` and `just coverage` run them
-    /// with the rest of JugglerTests; `just test-perf` runs them alone.
+    /// with the rest of JugglerTests; `just test-perf` runs only the suite that carries them.
     @Tag static var performance: Self
 }
