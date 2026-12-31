@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    environment: release
     runs-on: macos-26
     timeout-minutes: 120
     outputs:
@@ -260,6 +261,7 @@ jobs:
 
   homebrew:
     needs: [build, publish]
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
