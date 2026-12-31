@@ -117,9 +117,10 @@ coverage xcconfig="": stage-hooklinesinker
         -skip-testing:JugglerTests/SessionInteractionSpecifications test
     @xcrun xccov view --report --only-targets {{xcresult}} | grep -E "^--|libJuggler\.a"
 
-# Performance / resource-hygiene guards (idle-CPU & leak regressions). Deterministic
-# but timing-sensitive, so kept out of the fast loop — intended for a weekly schedule.
-# Marked with the `.performance` tag; run the suites that carry those guards.
+# Performance / resource-hygiene guards (idle-CPU & leak regressions), marked with
+# the `.performance` tag. Deterministic but timing-sensitive. `just test` and
+# `just coverage` run them with the rest of JugglerTests; this recipe runs just the
+# suite that carries those guards.
 test-perf xcconfig="": stage-hooklinesinker
     @xcodebuild -scheme {{scheme}} -configuration Debug -derivedDataPath {{build_dir}} \
         {{ if xcconfig != "" { "-xcconfig " + xcconfig } else { "" } }} \
